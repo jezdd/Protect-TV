@@ -120,6 +120,45 @@ fun TvToggleRow(
     }
 }
 
+/**
+ * A full-width settings row showing a value; OK on the remote steps to the next option.
+ * Cycling with OK is far easier on a TV remote than a dropdown or typed number.
+ */
+@Composable
+fun TvChoiceRow(
+    title: String,
+    subtitle: String,
+    value: String,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (focused) 0.12f else 0.05f))
+            .border(2.dp, if (focused) TvColors.Accent else Color.Transparent, shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onNext)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = TvColors.TextDim, fontSize = 13.sp)
+        }
+        Text(
+            "$value  ›",
+            color = if (focused) Color.White else TvColors.Accent,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
 @Composable
 fun Clock(modifier: Modifier = Modifier) {
     val context = LocalContext.current

@@ -31,6 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -48,12 +53,16 @@ fun SettingsScreen(
     var host by remember { mutableStateOf(initial.host) }
     var key by remember { mutableStateOf(initial.apiKey) }
     var liveGrid by remember { mutableStateOf(initial.liveGrid) }
+    var snapshotSeconds by remember { mutableStateOf(initial.snapshotSeconds) }
     var useRtsps by remember { mutableStateOf(initial.useRtsps) }
     var audio by remember { mutableStateOf(initial.audio) }
     var error by remember { mutableStateOf<String?>(null) }
     val firstField = remember { FocusRequester() }
+    val firstSetting = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) { runCatching { firstField.requestFocus() } }
+    // First-time setup: start in the IP box. Otherwise start on the first setting, because
+    // focusing a text field pops up Fire TV's full-screen keyboard straight away.
+    LaunchedEffect(Unit) { runCatching { (if (canCancel) firstSetting else firstField).requestFocus() } }
     if (canCancel) BackHandler { onCancel() }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -105,20 +114,37 @@ fun SettingsScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth().focusRequester(firstField),
             )
+            var keyFocused by remember { mutableStateOf(false) }
             OutlinedTextField(
                 value = key,
                 onValueChange = { key = it; error = null },
                 label = { Text("API key") },
                 singleLine = true,
                 colors = fieldColors,
+                // Keep the key hidden on screen (only the last 4 characters show) unless it's being edited.
+                visualTransformation = if (keyFocused) VisualTransformation.None else MaskAllButLast(4),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().onFocusChanged { keyFocused = it.isFocused },
             )
             TvToggleRow(
                 title = "Live video in grid",
-                subtitle = "Plays every tile live. Uses more power; best with 4 cameras or fewer. Off shows a snapshot that refreshes every 30 seconds.",
+                subtitle = "Plays every tile live. Available with ${AppSettings.MAX_LIVE_GRID_CAMERAS} cameras or fewer; larger setups always show snapshots in the grid.",
                 checked = liveGrid,
                 onChange = { liveGrid = it },
+                modifier = Modifier.focusRequester(firstSetting),
+            )
+            TvChoiceRow(
+                title = "Snapshot refresh",
+                subtitle = if (snapshotSeconds < 5) {
+                    "How often snapshot tiles update. Faster refresh uses more network and console resources."
+                } else {
+                    "How often snapshot tiles update. Press OK to change."
+                },
+                value = if (snapshotSeconds == 1) "1 second" else "$snapshotSeconds seconds",
+                onNext = {
+                    val options = AppSettings.SNAPSHOT_INTERVALS
+                    snapshotSeconds = options[(options.indexOf(snapshotSeconds) + 1) % options.size]
+                },
             )
             TvToggleRow(
                 title = "Camera audio in full screen",
@@ -141,13 +167,32 @@ fun SettingsScreen(
                         if (host.isBlank() || key.isBlank()) {
                             error = "Enter both the console IP address and the API key."
                         } else {
-                            onSave(AppSettings(host.trim(), key.trim(), liveGrid, useRtsps, audio))
+                            onSave(
+                                AppSettings(
+                                    host = host.trim(),
+                                    apiKey = key.trim(),
+                                    liveGrid = liveGrid,
+                                    snapshotSeconds = snapshotSeconds,
+                                    useRtsps = useRtsps,
+                                    audio = audio,
+                                )
+                            )
                         }
                     },
                 )
                 if (canCancel) TvButton(text = "Cancel", onClick = onCancel)
             }
         }
+    }
+}
+
+/** Shows a secret as dots except its last [visible] characters, e.g. "••••••••••CL_8". */
+private class MaskAllButLast(private val visible: Int) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val hidden = (text.length - visible).coerceAtLeast(0)
+        val masked = "•".repeat(hidden) + text.text.substring(hidden)
+        // One masked character per original character, so cursor offsets map 1:1.
+        return TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
     }
 }
 

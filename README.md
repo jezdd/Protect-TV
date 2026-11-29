@@ -11,7 +11,7 @@ Integration API. There's no cloud account, no extra server, and nothing to insta
 ## Features
 - Finds every connected camera automatically
 - Camera grid you move around with the remote, sized to fit your screen
-- Grid tiles show live video with a **LIVE** badge, or a snapshot that refreshes every 30 seconds (lighter on older devices)
+- Grid tiles show live video with a **LIVE** badge (setups of up to 4 cameras), or snapshots that refresh every 1–60 seconds (30 by default)
 - Press OK on a camera for full-screen, high-quality live video
 - In full screen, use ◀ / ▶ to switch camera and Back to return to the grid
 - Keeps the TV awake while open, and stops all streams when you leave the app
@@ -43,7 +43,7 @@ To update, install the newer APK over the old one. Your settings are kept.
 - **"API key was rejected":** create a new key under Settings → Control Plane → Integrations.
 - **"Integration API not found":** update UniFi Protect to 5.3 or later.
 - **A camera won't play full screen:** try switching **Encrypted stream (RTSPS)** in Settings.
-- **The grid is slow on an older device:** turn off **Live video in grid** to use snapshots instead.
+- **The grid is slow on an older device:** turn off **Live video in grid** to use snapshots instead. With 5 or more cameras the grid always uses snapshots, because a FireStick can't decode that many live streams at once.
 
 ## How it works
 - The app uses the console's plain RTSP stream on port **7447** by default, which Android players handle best

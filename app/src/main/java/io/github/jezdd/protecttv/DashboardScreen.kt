@@ -208,7 +208,9 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
                             api = api,
                             camera = cameras[i],
                             cameraCount = cameras.size,
-                            live = settings.liveGrid,
+                            // Live tiles only for small setups; bigger grids always use snapshots.
+                            live = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS,
+                            snapshotSeconds = settings.snapshotSeconds,
                             useRtsps = settings.useRtsps,
                             focusRequester = requesters[i],
                             onFocused = { lastFocused = i },
@@ -235,6 +237,7 @@ private fun CameraTile(
     camera: ProtectCamera,
     cameraCount: Int,
     live: Boolean,
+    snapshotSeconds: Int,
     useRtsps: Boolean,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
@@ -271,6 +274,7 @@ private fun CameraTile(
             SnapshotImage(
                 api = api,
                 cameraId = camera.id,
+                refreshSeconds = snapshotSeconds,
                 onUpdated = { snapshotTime = LocalTime.now() },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -333,13 +337,15 @@ private fun timeFormatter(): DateTimeFormatter {
     }
 }
 
-private const val SNAPSHOT_REFRESH_MS = 30_000L
-
-/** Camera snapshot that refreshes every 30 seconds: light enough for any number of cameras. */
+/**
+ * Camera snapshot refreshed every [refreshSeconds] (a user setting, default 30). Requests are
+ * sequential per tile, so a slow console simply refreshes less often rather than piling up.
+ */
 @Composable
 private fun SnapshotImage(
     api: ProtectApiClient,
     cameraId: String,
+    refreshSeconds: Int,
     onUpdated: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -347,8 +353,10 @@ private fun SnapshotImage(
     var image by remember(cameraId) { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember(cameraId) { mutableStateOf(false) }
 
-    LaunchedEffect(api, cameraId) {
+    LaunchedEffect(api, cameraId, refreshSeconds) {
+        val intervalMs = refreshSeconds * 1_000L
         while (isActive) {
+            val startedAt = System.currentTimeMillis()
             val bitmap = withContext(Dispatchers.IO) {
                 api.fetchSnapshot(cameraId)?.let { decodeScaled(it, targetWidth = 960) }
             }
@@ -359,8 +367,10 @@ private fun SnapshotImage(
             } else if (image == null) {
                 failed = true
             }
-            // Retry sooner if we have nothing to show yet.
-            delay(if (image == null) 5_000 else SNAPSHOT_REFRESH_MS)
+            // Retry sooner if we have nothing to show yet; otherwise keep to the chosen interval,
+            // counting the time the fetch itself took.
+            val waitMs = if (image == null) minOf(5_000L, intervalMs) else intervalMs
+            delay((waitMs - (System.currentTimeMillis() - startedAt)).coerceAtLeast(0L))
         }
     }
 
