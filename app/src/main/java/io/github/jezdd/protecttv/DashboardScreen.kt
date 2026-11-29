@@ -75,11 +75,18 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
     var fullScreenIndex by remember { mutableStateOf<Int?>(null) }
     var lastFocused by remember { mutableIntStateOf(0) }
     val gridState = rememberLazyGridState()
+    var serverName by remember(api) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val appVersion = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
 
     LaunchedEffect(api, reloadKey) {
         loading = true
         error = null
         try {
+            // The console's name is a nice-to-have: never let it block or fail the camera list.
+            api.fetchServerName()?.let { serverName = it }
             cameras = api.fetchCameras()
         } catch (e: CancellationException) {
             throw e
@@ -113,8 +120,26 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
     ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Protect TV", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                val subtitle = if (loading) api.host else "${cameras.size} camera${if (cameras.size == 1) "" else "s"} · ${api.host}"
+                Row {
+                    Text(
+                        "Protect TV",
+                        color = Color.White,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.alignByBaseline(),
+                    )
+                    if (appVersion != null) {
+                        Text(
+                            "v$appVersion",
+                            color = TvColors.TextDim,
+                            fontSize = 15.sp,
+                            modifier = Modifier.alignByBaseline().padding(start = 10.dp),
+                        )
+                    }
+                }
+                // e.g. "Home NVR · 3 cameras · 192.168.1.1"
+                val cameraCount = if (loading) null else "${cameras.size} camera${if (cameras.size == 1) "" else "s"}"
+                val subtitle = listOfNotNull(serverName, cameraCount, api.host).joinToString("  ·  ")
                 Text(subtitle, color = TvColors.TextDim, fontSize = 14.sp)
             }
             Clock()

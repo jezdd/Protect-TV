@@ -110,6 +110,21 @@ class ProtectApiClient(host: String, private val apiKey: String) {
     }
 
     /**
+     * The Protect console's display name (e.g. "Home NVR"), from GET /nvrs. Returns null on any
+     * failure: it's only shown in the header, so it must never stop the cameras loading.
+     */
+    suspend fun fetchServerName(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = execute(request("/nvrs").header("Accept", "application/json").get().build()).trim()
+            // Documented as a single object; accept an array too, to be safe across Protect versions.
+            val nvr = if (body.startsWith("[")) JSONArray(body).optJSONObject(0) else JSONObject(body)
+            nvr?.optString("name")?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+        }.onFailure { Log.w(TAG, "Couldn't read console name: ${it.message}") }
+            .getOrNull()
+            ?.also { Log.i(TAG, "Connected to console \"$it\"") }
+    }
+
+    /**
      * Returns the camera's RTSPS streams, asking the console to enable any missing quality.
      * Many consoles only have "high" enabled, but the grid needs "low"/"medium" to stay light.
      */

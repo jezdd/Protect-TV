@@ -23,9 +23,12 @@ android {
         applicationId = "io.github.jezdd.protecttv"
         minSdk = 26
         targetSdk = 34
-        // CI passes these from the release tag; local builds use the defaults.
-        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
-        versionName = (project.findProperty("versionName") as String?) ?: "1.0.0"
+        // CI passes versionName from the release tag (v1.2.3 -> "1.2.3"); local builds use the default.
+        // versionCode is derived from it (1.2.3 -> 10203) so local test builds and releases agree.
+        val appVersion = (project.findProperty("versionName") as String?) ?: "1.1.0"
+        val (major, minor, patch) = (appVersion.split('.').mapNotNull { it.toIntOrNull() } + listOf(0, 0, 0))
+        versionName = appVersion
+        versionCode = major * 10_000 + minor * 100 + patch
     }
 
     signingConfigs {

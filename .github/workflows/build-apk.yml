@@ -61,7 +61,7 @@ jobs:
           PROTECTTV_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          gradle assembleRelease --no-daemon -PversionName="$VERSION" -PversionCode="${{ github.run_number }}"
+          gradle assembleRelease --no-daemon -PversionName="$VERSION"
           cp app/build/outputs/apk/release/app-release.apk "ProtectTV-$VERSION.apk"
 
       - name: Publish GitHub Release
