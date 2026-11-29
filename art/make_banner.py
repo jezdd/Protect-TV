@@ -1,8 +1,9 @@
-"""Regenerates the TV launcher banner (logo option B).
+"""Regenerates the TV launcher banner (logo option B) and the matching square app icon.
 
 Writes:
   art/banner.svg                                 - editable master copy
   app/src/main/res/drawable-xhdpi/banner.png     - 640x360 PNG used by the app
+  app/src/main/res/drawable-*dpi/ic_launcher.png - square app icon at 96/144/192 px
 
 Fire TV's launcher handles a PNG banner more reliably than a vector drawable, so the app ships PNG.
 
@@ -37,16 +38,21 @@ TEXT, TEXT_SIZE, TEXT_CENTER_X, TEXT_BASELINE = "Protect TV", 38, 160, 124
 UNDERLINE = (110, 140, 210, 144)  # x0, y0, x1, y1; fully rounded ends
 
 
-def wordmark_svg_path(font_path: str) -> str:
-    """'Protect TV' as SVG path data in banner coordinates, centred on its ink."""
+def load_font(font_path: str) -> TTFont:
     font = TTFont(font_path)
     # Inter draws some letters (e.g. "t") with outlines that cross over themselves. Merge those
     # overlaps first so the outlines are clean, simple shapes for any renderer.
     removeOverlaps(font)
+    return font
+
+
+def wordmark_svg_path(font: TTFont, text=TEXT, size=TEXT_SIZE, center_x=TEXT_CENTER_X, baseline=TEXT_BASELINE) -> str:
+    """Text as SVG path data, centred on its ink at center_x with its baseline at baseline."""
+    TEXT_SIZE, TEXT_CENTER_X, TEXT_BASELINE = size, center_x, baseline
     glyphs, cmap, hmtx = font.getGlyphSet(), font.getBestCmap(), font["hmtx"]
     scale = TEXT_SIZE / font["head"].unitsPerEm
     placed, x = [], 0
-    for ch in TEXT:
+    for ch in text:
         name = cmap[ord(ch)]
         placed.append((name, x))
         x += hmtx[name][0]
@@ -99,14 +105,14 @@ def signed_area(points) -> float:
     return sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1])) / 2
 
 
-def fill_path(img: Image.Image, svg_d: str, color: str, transform=(1, 0, 0, 1, 0, 0)):
+def fill_path(img: Image.Image, svg_d: str, color: str, transform=(1, 0, 0, 1, 0, 0), k=PNG_SCALE * SUPERSAMPLE):
     """Fills SVG path data onto img using the non-zero rule, as fonts expect.
 
     Fonts often draw strokes as overlapping shapes (e.g. the crossbar of "t"), so an even-odd fill
     would punch holes where they cross. Instead we keep a per-pixel winding count: each contour adds
     +1 or -1 inside itself depending on its direction, and any pixel whose count isn't 0 is filled.
+    `k` scales design units to image pixels.
     """
-    k = PNG_SCALE * SUPERSAMPLE
     a, b, c, d, e, f = transform
     pen = PolygonPen()
     parse_path(svg_d, TransformPen(pen, (a * k, b * k, c * k, d * k, e * k, f * k)))
@@ -122,11 +128,35 @@ def fill_path(img: Image.Image, svg_d: str, color: str, transform=(1, 0, 0, 1, 0
     img.paste(color, mask=winding.point(lambda v: 0 if v == zero else 255))
 
 
+# Square app icon, designed on a 192x192 grid: white camera with "TV" underneath on a blue tile.
+# Fire TV shows this icon (not the banner) for apps installed outside the Amazon Appstore.
+ICON = 192
+ICON_RADIUS = 40
+ICON_CAMERA_TRANSFORM = (4.5, 0, 0, 4.5, 42, 9)   # camera spans roughly y 36..90
+ICON_TEXT, ICON_TEXT_SIZE, ICON_TEXT_BASELINE = "TV", 62, 160
+ICON_SIZES = {"xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+
+
+def make_icon(font: TTFont, root: Path) -> None:
+    k = SUPERSAMPLE
+    img = Image.new("RGBA", (ICON * k, ICON * k), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle((0, 0, ICON * k - 1, ICON * k - 1), radius=ICON_RADIUS * k, fill=BLUE)
+    fill_path(img, CAMERA, WHITE, ICON_CAMERA_TRANSFORM, k=k)
+    fill_path(img, wordmark_svg_path(font, ICON_TEXT, ICON_TEXT_SIZE, ICON / 2, ICON_TEXT_BASELINE), WHITE, k=k)
+    for density, px in ICON_SIZES.items():
+        out = root / "app" / "src" / "main" / "res" / f"drawable-{density}" / "ic_launcher.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        img.resize((px, px), Image.LANCZOS).save(out, optimize=True)
+        print(f"wrote {out.relative_to(root)} ({px}x{px})")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     root = Path(__file__).resolve().parent.parent
-    text_d = wordmark_svg_path(sys.argv[1])
+    font = load_font(sys.argv[1])
+    make_icon(font, root)
+    text_d = wordmark_svg_path(font)
 
     # Master SVG, handy for previews or future edits.
     x0, y0, x1, y1 = UNDERLINE
