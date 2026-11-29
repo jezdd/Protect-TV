@@ -1,5 +1,7 @@
 # Protect TV
 
+<p align="center"><img src="art/banner.svg" alt="Protect TV" width="400"></p>
+
 Watch your **UniFi Protect** cameras on your TV. Protect TV is a free, stand-alone app for
 **Amazon Fire TV / FireStick**, **Android TV** and **Google TV**.
 
@@ -16,6 +18,19 @@ Integration API. There's no cloud account, no extra server, and nothing to insta
 - In full screen, use ◀ / ▶ to switch camera and Back to return to the grid
 - Keeps the TV awake while open, and stops all streams when you leave the app
 - Optional camera audio in full screen
+
+## Screenshots
+**Camera grid.** All your cameras at a glance, with the console name and app version in the header.
+
+![Camera grid](docs/screenshots/grid.jpg)
+
+**Full screen.** Press OK on any camera; use ◀ / ▶ to flick between cameras.
+
+![Full-screen camera](docs/screenshots/fullscreen.jpg)
+
+**Settings.** One-time setup with your console's IP address and API key.
+
+![Settings](docs/screenshots/settings.jpg)
 
 ## What you need
 - **UniFi Protect 5.3 or later**, on any UniFi OS console: Dream Machine, Cloud Gateway, UNVR / UNVR Pro, Cloud Key Gen2+ and so on
