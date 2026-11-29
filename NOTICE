@@ -1,0 +1,16 @@
+Protect TV
+Copyright 2026 jezdd
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by The Android Open Source Project:
+the AndroidX Media3 RTSP module (androidx.media3:media3-exoplayer-rtsp 1.4.1),
+bundled as source in app/src/main/java/androidx/media3/exoplayer/rtsp/ and also
+licensed under the Apache License, Version 2.0.
+
+Modification: reader/RtpOpusReader.java was changed to accept Opus audio sent
+without in-band OpusHead/OpusTags packets (RFC 7587), as UniFi Protect does.
+All other bundled files are unmodified.
+
+UniFi and UniFi Protect are trademarks of Ubiquiti Inc. This project is not
+affiliated with, endorsed by, or sponsored by Ubiquiti Inc.

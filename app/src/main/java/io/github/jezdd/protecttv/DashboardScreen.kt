@@ -1,0 +1,364 @@
+package io.github.jezdd.protecttv
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.text.format.DateFormat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+
+@Composable
+fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
+    val api = remember(settings) { ProtectApiClient(settings.host, settings.apiKey) }
+    var cameras by remember { mutableStateOf<List<ProtectCamera>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var fullScreenIndex by remember { mutableStateOf<Int?>(null) }
+    var lastFocused by remember { mutableIntStateOf(0) }
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(api, reloadKey) {
+        loading = true
+        error = null
+        try {
+            cameras = api.fetchCameras()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "Couldn't connect to UniFi Protect."
+        }
+        loading = false
+    }
+
+    val index = fullScreenIndex
+    if (index != null && cameras.isNotEmpty()) {
+        FullScreenViewer(
+            api = api,
+            cameras = cameras,
+            startIndex = index,
+            useRtsps = settings.useRtsps,
+            audioEnabled = settings.audio,
+            onExit = { last ->
+                lastFocused = last
+                fullScreenIndex = null
+            },
+        )
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvColors.Background)
+            .padding(horizontal = 40.dp, vertical = 28.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Protect TV", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                val subtitle = if (loading) api.host else "${cameras.size} camera${if (cameras.size == 1) "" else "s"} · ${api.host}"
+                Text(subtitle, color = TvColors.TextDim, fontSize = 14.sp)
+            }
+            Clock()
+            Spacer(Modifier.width(28.dp))
+            TvButton("Refresh", onClick = { reloadKey++ })
+            Spacer(Modifier.width(12.dp))
+            TvButton("Settings", onClick = onOpenSettings)
+        }
+        Spacer(Modifier.height(20.dp))
+
+        when {
+            loading -> CenterMessage {
+                CircularProgressIndicator(color = TvColors.Accent)
+                Spacer(Modifier.height(16.dp))
+                Text("Connecting to ${api.host}…", color = TvColors.TextDim, fontSize = 16.sp)
+            }
+
+            error != null -> CenterMessage {
+                Text("Couldn't load cameras", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Text(error.orEmpty(), color = TvColors.Error, fontSize = 16.sp)
+                Spacer(Modifier.height(24.dp))
+                val retry = remember { FocusRequester() }
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    TvButton("Try again", primary = true, onClick = { reloadKey++ }, focusRequester = retry)
+                    TvButton("Change IP / API key", onClick = onOpenSettings)
+                }
+                LaunchedEffect(Unit) { runCatching { retry.requestFocus() } }
+            }
+
+            cameras.isEmpty() -> CenterMessage {
+                Text("No connected cameras found", color = Color.White, fontSize = 22.sp)
+                Spacer(Modifier.height(8.dp))
+                Text("Cameras that are offline or still adopting are hidden.", color = TvColors.TextDim, fontSize = 16.sp)
+            }
+
+            else -> {
+                val columns = if (cameras.size <= 4) 2 else 3
+                val requesters = remember(cameras) { List(cameras.size) { FocusRequester() } }
+                LaunchedEffect(requesters) {
+                    val target = lastFocused.coerceIn(0, cameras.lastIndex)
+                    gridState.scrollToItem(target)
+                    delay(100)
+                    runCatching { requesters[target].requestFocus() }
+                }
+                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                // Size tiles so every row fits on screen (up to 3 rows; more than that scrolls).
+                val spacing = 16.dp
+                val pad = 8.dp
+                val rows = ((cameras.size + columns - 1) / columns).coerceIn(1, 3)
+                val tileHeight = (maxHeight - pad * 2 - spacing * (rows - 1)) / rows
+                val gridWidth = minOf(
+                    maxWidth,
+                    tileHeight * (16f / 9f) * columns + spacing * (columns - 1) + pad * 2,
+                )
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    state = gridState,
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    verticalArrangement = Arrangement.spacedBy(spacing),
+                    contentPadding = PaddingValues(pad),
+                    modifier = Modifier.width(gridWidth).fillMaxHeight(),
+                ) {
+                    items(cameras.size, key = { cameras[it].id }) { i ->
+                        CameraTile(
+                            api = api,
+                            camera = cameras[i],
+                            cameraCount = cameras.size,
+                            live = settings.liveGrid,
+                            useRtsps = settings.useRtsps,
+                            focusRequester = requesters[i],
+                            onFocused = { lastFocused = i },
+                            onClick = { fullScreenIndex = i },
+                        )
+                    }
+                }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CenterMessage(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
+    }
+}
+
+@Composable
+private fun CameraTile(
+    api: ProtectApiClient,
+    camera: ProtectCamera,
+    cameraCount: Int,
+    live: Boolean,
+    useRtsps: Boolean,
+    focusRequester: FocusRequester,
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "tileScale")
+    val shape = RoundedCornerShape(12.dp)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .focusRequester(focusRequester)
+            .onFocusChanged { if (it.isFocused) onFocused() }
+            .clip(shape)
+            .background(Color.Black)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+    ) {
+        val stream = camera.gridStream(cameraCount)
+        val isLive = live && stream != null
+        var snapshotTime by remember(camera.id) { mutableStateOf<LocalTime?>(null) }
+        if (isLive) {
+            RtspVideoPlayer(
+                url = api.playableUrl(stream, useRtsps),
+                muted = true,
+                fill = true,
+                textureView = true,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            SnapshotImage(
+                api = api,
+                cameraId = camera.id,
+                onUpdated = { snapshotTime = LocalTime.now() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Top-left badge: "LIVE" for live video, otherwise the time of the last snapshot.
+        val badgeModifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+        if (isLive) {
+            TileBadge("LIVE", TvColors.Live, badgeModifier)
+        } else {
+            snapshotTime?.let { TileBadge(it.format(timeFormatter()), Color.Black.copy(alpha = 0.6f), badgeModifier) }
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                camera.name,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        // Focus ring drawn on top of the video.
+        Box(
+            Modifier.fillMaxSize().border(
+                width = if (focused) 3.dp else 1.dp,
+                color = if (focused) TvColors.Accent else Color.White.copy(alpha = 0.08f),
+                shape = shape,
+            )
+        )
+    }
+}
+
+@Composable
+private fun TileBadge(text: String, color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(color)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    ) {
+        Text(text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+    }
+}
+
+@Composable
+private fun timeFormatter(): DateTimeFormatter {
+    val context = LocalContext.current
+    return remember {
+        DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a")
+    }
+}
+
+private const val SNAPSHOT_REFRESH_MS = 30_000L
+
+/** Camera snapshot that refreshes every 30 seconds: light enough for any number of cameras. */
+@Composable
+private fun SnapshotImage(
+    api: ProtectApiClient,
+    cameraId: String,
+    onUpdated: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentOnUpdated by rememberUpdatedState(onUpdated)
+    var image by remember(cameraId) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(cameraId) { mutableStateOf(false) }
+
+    LaunchedEffect(api, cameraId) {
+        while (isActive) {
+            val bitmap = withContext(Dispatchers.IO) {
+                api.fetchSnapshot(cameraId)?.let { decodeScaled(it, targetWidth = 960) }
+            }
+            if (bitmap != null) {
+                image = bitmap.asImageBitmap()
+                failed = false
+                currentOnUpdated()
+            } else if (image == null) {
+                failed = true
+            }
+            // Retry sooner if we have nothing to show yet.
+            delay(if (image == null) 5_000 else SNAPSHOT_REFRESH_MS)
+        }
+    }
+
+    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        val current = image
+        when {
+            current != null -> Image(
+                bitmap = current,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            failed -> Text("No image", color = TvColors.TextDim, fontSize = 14.sp)
+            else -> CircularProgressIndicator(color = TvColors.Accent, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+        }
+    }
+}
+
+/** Decodes a JPEG at roughly [targetWidth] pixels to keep memory low on FireStick. */
+private fun decodeScaled(bytes: ByteArray, targetWidth: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= targetWidth) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}

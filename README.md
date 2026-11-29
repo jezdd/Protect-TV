@@ -1,0 +1,75 @@
+# Protect TV
+
+Watch your **UniFi Protect** cameras on your TV. Protect TV is a free, stand-alone app for
+**Amazon Fire TV / FireStick**, **Android TV** and **Google TV**.
+
+It talks directly to your UniFi console on your home network using the official Protect
+Integration API. There's no cloud account, no extra server, and nothing to install on the console.
+
+> Not affiliated with or endorsed by Ubiquiti. UniFi and UniFi Protect are trademarks of Ubiquiti Inc.
+
+## Features
+- Finds every connected camera automatically
+- Camera grid you move around with the remote, sized to fit your screen
+- Grid tiles show live video with a **LIVE** badge, or a snapshot that refreshes every 30 seconds (lighter on older devices)
+- Press OK on a camera for full-screen, high-quality live video
+- In full screen, use ◀ / ▶ to switch camera and Back to return to the grid
+- Keeps the TV awake while open, and stops all streams when you leave the app
+- Optional camera audio in full screen
+
+## What you need
+- **UniFi Protect 5.3 or later**, on any UniFi OS console: Dream Machine, Cloud Gateway, UNVR / UNVR Pro, Cloud Key Gen2+ and so on
+- **An API key.** In your console's web page, go to **Settings → Control Plane → Integrations → Create API Key**
+- **A TV device on the same network as the console**, running Android 8 or later:
+  - Amazon Fire TV / FireStick (Android-based models; not the newer *Vega OS* devices)
+  - Android TV / Google TV: Chromecast with Google TV, Google TV Streamer, Nvidia Shield, Sony / TCL / Hisense / Philips TVs
+
+## Install
+1. Download the latest `ProtectTV-x.y.z.apk` from the [**Releases**](../../releases/latest) page.
+2. Get it onto your TV device, using one of these:
+   - **Downloader app** (easiest on Fire TV): install *Downloader* from the Amazon Appstore, allow it to
+     install unknown apps (**Settings → My Fire TV → Developer Options → Install unknown apps**), then enter
+     the APK's download link.
+   - **ADB from a computer:** turn on **ADB debugging** in Developer Options, then run
+     `adb connect <tv-ip>` and `adb install ProtectTV-x.y.z.apk`.
+3. Open **Protect TV** from your apps, then enter the console's IP address and your API key.
+
+> **Fire TV:** if you don't see Developer Options, go to **Settings → My Fire TV → About** and click the
+> device name 7 times.
+
+To update, install the newer APK over the old one. Your settings are kept.
+
+## Troubleshooting
+- **"API key was rejected":** create a new key under Settings → Control Plane → Integrations.
+- **"Integration API not found":** update UniFi Protect to 5.3 or later.
+- **A camera won't play full screen:** try switching **Encrypted stream (RTSPS)** in Settings.
+- **The grid is slow on an older device:** turn off **Live video in grid** to use snapshots instead.
+
+## How it works
+- The app uses the console's plain RTSP stream on port **7447** by default, which Android players handle best
+  on a home network. Encrypted RTSPS (port 7441) is an option in Settings.
+- The grid uses each camera's medium stream (or low stream with more than 4 cameras); full screen uses the high stream.
+- The console uses a self-signed certificate, so the app accepts it. It only ever connects to the address you enter.
+
+## Building from source
+Requirements: JDK 17, the Android SDK (platform 34), Gradle 8.7.
+
+```
+gradle assembleDebug
+```
+
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. You can also open the folder in Android Studio.
+
+Every push to `main` builds a debug APK in GitHub Actions; download it from the run's **Artifacts** section.
+
+### Publishing a release (maintainers)
+Pushing a tag such as `v1.0.0` makes GitHub Actions build a **signed** APK and attach it to a new GitHub Release.
+This needs four repository secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`.
+For local release builds, put the same values in a `keystore.properties` file in the project root (`storeFile`,
+`storePassword`, `keyAlias`, `keyPassword`). It's ignored by git and must never be committed.
+
+## Licence
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+The app includes the AndroidX Media3 RTSP module as source (also Apache 2.0), with one change so it can play
+UniFi Protect's Opus audio. See NOTICE for details.
