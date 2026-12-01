@@ -56,6 +56,7 @@ fun SettingsScreen(
     var snapshotSeconds by remember { mutableStateOf(initial.snapshotSeconds) }
     var useRtsps by remember { mutableStateOf(initial.useRtsps) }
     var audio by remember { mutableStateOf(initial.audio) }
+    var showConsoleStatus by remember { mutableStateOf(initial.showConsoleStatus) }
     var error by remember { mutableStateOf<String?>(null) }
     val firstField = remember { FocusRequester() }
     val firstSetting = remember { FocusRequester() }
@@ -147,6 +148,12 @@ fun SettingsScreen(
                 },
             )
             TvToggleRow(
+                title = "Show console status",
+                subtitle = "CPU, memory and uptime of the console on the camera grid. Needs an API key with access to the UniFi Network app; read-only.",
+                checked = showConsoleStatus,
+                onChange = { showConsoleStatus = it },
+            )
+            TvToggleRow(
                 title = "Camera audio in full screen",
                 subtitle = "Plays sound from cameras with their microphone on. Can make full screen slower to start.",
                 checked = audio,
@@ -175,6 +182,7 @@ fun SettingsScreen(
                                     snapshotSeconds = snapshotSeconds,
                                     useRtsps = useRtsps,
                                     audio = audio,
+                                    showConsoleStatus = showConsoleStatus,
                                 )
                             )
                         }

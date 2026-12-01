@@ -3,6 +3,11 @@ package io.github.jezdd.protecttv
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.text.format.DateFormat
+import android.util.Log
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -75,7 +80,10 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
     var fullScreenIndex by remember { mutableStateOf<Int?>(null) }
     var lastFocused by remember { mutableIntStateOf(0) }
     val gridState = rememberLazyGridState()
-    var serverName by remember(api) { mutableStateOf<String?>(null) }
+    var consoleInfo by remember(api) { mutableStateOf<ConsoleInfo?>(null) }
+    val serverName = consoleInfo?.name
+    var consoleStats by remember(api) { mutableStateOf<ConsoleStats?>(null) }
+    var consoleBusy by remember(api) { mutableStateOf(false) }
     val context = LocalContext.current
     val appVersion = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
@@ -86,7 +94,7 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
         error = null
         try {
             // The console's name is a nice-to-have: never let it block or fail the camera list.
-            api.fetchServerName()?.let { serverName = it }
+            api.fetchConsoleInfo()?.let { consoleInfo = it }
             cameras = api.fetchCameras()
         } catch (e: CancellationException) {
             throw e
@@ -111,6 +119,47 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
             },
         )
         return
+    }
+
+    // Console CPU / memory / uptime, read every 30 s while the grid is on screen (this effect is
+    // left behind when full screen opens, which stops it). Read-only GETs to the Network API.
+    if (settings.showConsoleStatus && !loading && error == null) {
+        LaunchedEffect(api, consoleInfo?.mac) {
+            var ref: NetworkDeviceRef? = null
+            var lastOk = System.currentTimeMillis()
+            var highCpuReadings = 0
+            while (isActive) {
+                try {
+                    val found = ref ?: api.findConsoleInNetwork(consoleInfo?.mac)
+                    if (found == null) {
+                        Log.i("ProtectTV", "Console not found in the Network API; status hidden")
+                        consoleStats = null
+                        return@LaunchedEffect
+                    }
+                    ref = found
+                    val stats = api.fetchConsoleStats(found)
+                    consoleStats = stats
+                    lastOk = System.currentTimeMillis()
+                    highCpuReadings = if ((stats.cpuPct ?: 0.0) >= CPU_BUSY_PCT) highCpuReadings + 1 else 0
+                    consoleBusy = highCpuReadings >= 2
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: NetworkApiUnavailable) {
+                    Log.i("ProtectTV", "No Network API access (${e.message}); console status hidden")
+                    consoleStats = null
+                    consoleBusy = false
+                    return@LaunchedEffect
+                } catch (e: Exception) {
+                    Log.w("ProtectTV", "Console status read failed: ${e.message}")
+                    // Keep the last reading for a while; hide it if the console stays unreachable.
+                    if (System.currentTimeMillis() - lastOk > STATUS_STALE_MS) {
+                        consoleStats = null
+                        consoleBusy = false
+                    }
+                }
+                delay(STATUS_REFRESH_MS)
+            }
+        }
     }
 
     Column(
@@ -141,19 +190,43 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
                 // e.g. "Home NVR · 3 cameras · 192.168.1.1"
                 val cameraCount = if (loading) null else "${cameras.size} camera${if (cameras.size == 1) "" else "s"}"
                 val subtitle = listOfNotNull(serverName, cameraCount, api.host).joinToString("  ·  ")
-                Text(subtitle, color = TvColors.TextDim, fontSize = 14.sp)
+                Text(subtitle, color = TvColors.TextDim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val stats = if (settings.showConsoleStatus) consoleStats else null
+                if (stats != null) Text(
+                    buildAnnotatedString {
+                        append("Console")
+                        stats.cpuPct?.let {
+                            append("  ·  ")
+                            withStyle(SpanStyle(color = if (consoleBusy) TvColors.Warning else TvColors.TextDim)) {
+                                append("CPU ${it.roundToInt()}%")
+                            }
+                        }
+                        stats.memPct?.let {
+                            append("  ·  ")
+                            withStyle(SpanStyle(color = if (it >= MEM_HIGH_PCT) TvColors.Warning else TvColors.TextDim)) {
+                                append("Mem ${it.roundToInt()}%")
+                            }
+                        }
+                        stats.uptimeSec?.let { append("  ·  Up ${formatUptime(it)}") }
+                    },
+                    color = TvColors.TextDim,
+                    fontSize = 14.sp,
+                )
                 if (!loading && error == null) {
                     // Protect TV never changes Protect settings, so tell the user what to switch on themselves.
                     val liveGridActive = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS
                     val offCount = cameras.count { it.rtspOff }
                     val highOnlyCount = if (liveGridActive) cameras.count { it.highOnly } else 0
+                    val busyCpu = consoleStats?.cpuPct?.takeIf { settings.showConsoleStatus && consoleBusy }
                     val hints = listOfNotNull(
+                        busyCpu?.let { "Console busy (CPU ${it.roundToInt()}%) – live video may stutter" },
                         if (offCount > 0) "${cameraWord(offCount)} RTSP off – turn it on in UniFi Protect for live video" else null,
                         if (highOnlyCount > 0) "${cameraWord(highOnlyCount)} only High quality on – turn on Medium in Protect for live video in the grid" else null,
                     )
                     hints.forEach { Text(it, color = TvColors.Warning, fontSize = 14.sp) }
                 }
             }
+            Spacer(Modifier.width(24.dp))
             Clock()
             Spacer(Modifier.width(28.dp))
             TvButton("Refresh", onClick = { reloadKey++ })
@@ -233,6 +306,23 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+private const val CPU_BUSY_PCT = 85.0          // two readings in a row (~1 min) at or above this -> "busy"
+private const val MEM_HIGH_PCT = 90.0
+private const val STATUS_REFRESH_MS = 30_000L
+private const val STATUS_STALE_MS = 120_000L   // hide the status if no reading for this long
+
+/** "2d 13h", "5h 12m" or "7m". */
+private fun formatUptime(seconds: Long): String {
+    val days = seconds / 86_400
+    val hours = (seconds % 86_400) / 3_600
+    val minutes = (seconds % 3_600) / 60
+    return when {
+        days > 0 -> "${days}d ${hours}h"
+        hours > 0 -> "${hours}h ${minutes}m"
+        else -> "${minutes}m"
     }
 }
 

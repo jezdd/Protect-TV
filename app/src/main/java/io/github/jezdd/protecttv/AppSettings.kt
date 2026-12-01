@@ -13,6 +13,8 @@ data class AppSettings(
     val useRtsps: Boolean = false,
     /** Play camera audio in full screen (off by default: it can delay or stall the stream). */
     val audio: Boolean = false,
+    /** Show the console's CPU, memory and uptime on the grid header (read from the Network API). */
+    val showConsoleStatus: Boolean = true,
 ) {
     val isConfigured: Boolean get() = host.isNotBlank() && apiKey.isNotBlank()
 
@@ -35,6 +37,7 @@ class SettingsStore(context: Context) {
             .takeIf { it in AppSettings.SNAPSHOT_INTERVALS } ?: AppSettings.DEFAULT_SNAPSHOT_SECONDS,
         useRtsps = prefs.getBoolean("use_rtsps", false),
         audio = prefs.getBoolean("audio", false),
+        showConsoleStatus = prefs.getBoolean("console_status", true),
     )
 
     fun save(s: AppSettings) {
@@ -45,6 +48,7 @@ class SettingsStore(context: Context) {
             .putInt("snapshot_secs", s.snapshotSeconds)
             .putBoolean("use_rtsps", s.useRtsps)
             .putBoolean("audio", s.audio)
+            .putBoolean("console_status", s.showConsoleStatus)
             .apply()
     }
 }

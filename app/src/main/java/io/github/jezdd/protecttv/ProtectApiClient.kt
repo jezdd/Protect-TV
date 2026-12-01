@@ -57,6 +57,18 @@ data class ProtectCamera(
 
 class ProtectApiException(message: String) : Exception(message)
 
+/** The Protect console's name and MAC address (from Protect's /nvrs). */
+data class ConsoleInfo(val name: String?, val mac: String?)
+
+/** Where the console appears in the UniFi Network API. */
+data class NetworkDeviceRef(val siteId: String, val deviceId: String)
+
+/** Latest console load, from the UniFi Network API. Any value may be missing. */
+data class ConsoleStats(val cpuPct: Double?, val memPct: Double?, val uptimeSec: Long?)
+
+/** The key or console has no UniFi Network Integration API (HTTP 401/403/404): stop asking. */
+class NetworkApiUnavailable(message: String) : Exception(message)
+
 /**
  * UniFi consoles ship with a self-signed certificate, so on the local network we accept it.
  * Traffic never leaves the LAN: the only host contacted is the console address you enter.
@@ -116,19 +128,77 @@ class ProtectApiClient(host: String, private val apiKey: String) {
     }
 
     /**
-     * The Protect console's display name (e.g. "Home NVR"), from GET /nvrs. Returns null on any
-     * failure: it's only shown in the header, so it must never stop the cameras loading.
+     * The Protect console's display name (e.g. "Home NVR") and MAC address, from GET /nvrs.
+     * Returns null on any failure: it's only used in the header, so it must never stop the cameras loading.
      */
-    suspend fun fetchServerName(): String? = withContext(Dispatchers.IO) {
+    suspend fun fetchConsoleInfo(): ConsoleInfo? = withContext(Dispatchers.IO) {
         runCatching {
             val body = execute(request("/nvrs").header("Accept", "application/json").get().build()).trim()
             // Documented as a single object; accept an array too, to be safe across Protect versions.
             val nvr = if (body.startsWith("[")) JSONArray(body).optJSONObject(0) else JSONObject(body)
-            nvr?.optString("name")?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
-        }.onFailure { Log.w(TAG, "Couldn't read console name: ${it.message}") }
+            nvr?.let {
+                ConsoleInfo(
+                    name = it.optString("name").trim().takeIf { n -> n.isNotEmpty() && n != "null" },
+                    mac = it.optString("mac").takeIf { m -> m.isNotBlank() && m != "null" },
+                )
+            }
+        }.onFailure { Log.w(TAG, "Couldn't read console info: ${it.message}") }
             .getOrNull()
-            ?.also { Log.i(TAG, "Connected to console \"$it\"") }
+            ?.also { Log.i(TAG, "Connected to console \"${it.name}\"") }
     }
+
+    // ---- UniFi Network Integration API (read-only), for the console's CPU / memory / uptime ----
+
+    private val networkBase = "https://${this.host}/proxy/network/integration/v1"
+
+    /** GET only. 401/403/404 mean this key or console has no Network API: [NetworkApiUnavailable]. */
+    private fun networkGet(path: String): JSONObject {
+        val req = Request.Builder().url(networkBase + path)
+            .header("X-API-Key", apiKey.trim())
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (resp.code == 401 || resp.code == 403 || resp.code == 404) throw NetworkApiUnavailable("HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            return JSONObject(text)
+        }
+    }
+
+    /**
+     * Finds the console in the Network app's device list: by MAC address (from Protect), or
+     * failing that the first UniFi OS gateway / NVR. Null if it isn't listed.
+     */
+    suspend fun findConsoleInNetwork(consoleMac: String?): NetworkDeviceRef? = withContext(Dispatchers.IO) {
+        val wanted = consoleMac?.let(::normalizeMac)
+        var fallback: NetworkDeviceRef? = null
+        val sites = networkGet("/sites").optJSONArray("data") ?: return@withContext null
+        for (i in 0 until sites.length()) {
+            val siteId = sites.getJSONObject(i).optString("id")
+            val devices = networkGet("/sites/$siteId/devices?limit=200").optJSONArray("data") ?: continue
+            for (j in 0 until devices.length()) {
+                val d = devices.getJSONObject(j)
+                val ref = NetworkDeviceRef(siteId, d.optString("id"))
+                if (wanted != null && normalizeMac(d.optString("macAddress")) == wanted) return@withContext ref
+                if (fallback == null && CONSOLE_MODELS.containsMatchIn(d.optString("model"))) fallback = ref
+            }
+        }
+        fallback
+    }
+
+    /** Latest CPU / memory / uptime for the console. */
+    suspend fun fetchConsoleStats(ref: NetworkDeviceRef): ConsoleStats = withContext(Dispatchers.IO) {
+        val json = networkGet("/sites/${ref.siteId}/devices/${ref.deviceId}/statistics/latest")
+        fun num(key: String): Double? = if (json.has(key) && !json.isNull(key)) json.optDouble(key).takeIf { !it.isNaN() } else null
+        ConsoleStats(
+            cpuPct = num("cpuUtilizationPct"),
+            memPct = num("memoryUtilizationPct"),
+            uptimeSec = num("uptimeSec")?.toLong(),
+        )
+    }
+
+    private fun normalizeMac(mac: String): String = mac.filter { it.isLetterOrDigit() }.lowercase()
 
     /**
      * Returns the RTSPS streams the camera already has switched on. Read-only: this app never
@@ -207,6 +277,7 @@ class ProtectApiClient(host: String, private val apiKey: String) {
 
     companion object {
         private const val TAG = "ProtectTV"
+        private val CONSOLE_MODELS = Regex("Dream Machine|Dream Router|Cloud Gateway|Cloud Key|UDM|UDR|UCG|UXG|UNVR|UCK|NVR", RegexOption.IGNORE_CASE)
 
         private val client: OkHttpClient by lazy {
             OkHttpClient.Builder()

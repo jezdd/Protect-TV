@@ -25,6 +25,8 @@ it never creates, changes or removes RTSP streams, so links used by your other a
 - In full screen, use ◀ / ▶ to switch camera and Back to return to the grid
 - Keeps the TV awake while open, and stops all streams when you leave the app
 - Optional camera audio in full screen
+- Console status on the grid header: **CPU, memory and uptime**, updated every 30 seconds, with a warning if
+  the console is busy (CPU 85%+ for about a minute) or low on memory (90%+). Can be turned off in Settings.
 - Shows **RTSP OFF** on any camera without a stream switched on, and tells you how to turn it on in Protect
 
 ## Screenshots
@@ -77,6 +79,8 @@ To update, install the newer APK over the old one. Your settings are kept.
 - The app only uses the streams you've already switched on. The grid uses Medium (or Low with more than 4 cameras)
   and shows snapshots if neither is on; full screen uses the best stream that's on.
 - It only ever sends read requests (GET) to the console.
+- Console status (CPU, memory, uptime) comes from the console's **UniFi Network** Integration API, read-only, using
+  the same API key. If your key or console has no Network API access, the status is simply not shown.
 - The console uses a self-signed certificate, so the app accepts it. It only ever connects to the address you enter.
 
 ## Building from source
