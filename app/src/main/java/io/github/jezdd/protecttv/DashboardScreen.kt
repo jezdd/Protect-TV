@@ -104,6 +104,7 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
             startIndex = index,
             useRtsps = settings.useRtsps,
             audioEnabled = settings.audio,
+            snapshotSeconds = settings.snapshotSeconds,
             onExit = { last ->
                 lastFocused = last
                 fullScreenIndex = null
@@ -141,6 +142,17 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
                 val cameraCount = if (loading) null else "${cameras.size} camera${if (cameras.size == 1) "" else "s"}"
                 val subtitle = listOfNotNull(serverName, cameraCount, api.host).joinToString("  ·  ")
                 Text(subtitle, color = TvColors.TextDim, fontSize = 14.sp)
+                if (!loading && error == null) {
+                    // Protect TV never changes Protect settings, so tell the user what to switch on themselves.
+                    val liveGridActive = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS
+                    val offCount = cameras.count { it.rtspOff }
+                    val highOnlyCount = if (liveGridActive) cameras.count { it.highOnly } else 0
+                    val hints = listOfNotNull(
+                        if (offCount > 0) "${cameraWord(offCount)} RTSP off – turn it on in UniFi Protect for live video" else null,
+                        if (highOnlyCount > 0) "${cameraWord(highOnlyCount)} only High quality on – turn on Medium in Protect for live video in the grid" else null,
+                    )
+                    hints.forEach { Text(it, color = TvColors.Warning, fontSize = 14.sp) }
+                }
             }
             Clock()
             Spacer(Modifier.width(28.dp))
@@ -224,6 +236,9 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
     }
 }
 
+/** "1 camera has" / "2 cameras have". */
+private fun cameraWord(count: Int) = if (count == 1) "1 camera has" else "$count cameras have"
+
 @Composable
 private fun CenterMessage(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -280,12 +295,18 @@ private fun CameraTile(
             )
         }
 
-        // Top-left badge: "LIVE" for live video, otherwise the time of the last snapshot.
-        val badgeModifier = Modifier.align(Alignment.TopStart).padding(10.dp)
-        if (isLive) {
-            TileBadge("LIVE", TvColors.Live, badgeModifier)
-        } else {
-            snapshotTime?.let { TileBadge(it.format(timeFormatter()), Color.Black.copy(alpha = 0.6f), badgeModifier) }
+        // Top-left badges: "LIVE" for live video, otherwise the time of the last snapshot,
+        // plus "RTSP OFF" when the camera has no stream switched on in Protect.
+        Row(
+            modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (isLive) {
+                TileBadge("LIVE", TvColors.Live)
+            } else {
+                if (camera.rtspOff) TileBadge("RTSP OFF", TvColors.Warning, textColor = Color.Black)
+                snapshotTime?.let { TileBadge(it.format(timeFormatter()), Color.Black.copy(alpha = 0.6f)) }
+            }
         }
 
         Row(
@@ -318,14 +339,14 @@ private fun CameraTile(
 }
 
 @Composable
-private fun TileBadge(text: String, color: Color, modifier: Modifier = Modifier) {
+private fun TileBadge(text: String, color: Color, modifier: Modifier = Modifier, textColor: Color = Color.White) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
             .background(color)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
-        Text(text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+        Text(text, color = textColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
     }
 }
 
@@ -342,12 +363,13 @@ private fun timeFormatter(): DateTimeFormatter {
  * sequential per tile, so a slow console simply refreshes less often rather than piling up.
  */
 @Composable
-private fun SnapshotImage(
+internal fun SnapshotImage(
     api: ProtectApiClient,
     cameraId: String,
     refreshSeconds: Int,
     onUpdated: () -> Unit,
     modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
 ) {
     val currentOnUpdated by rememberUpdatedState(onUpdated)
     var image by remember(cameraId) { mutableStateOf<ImageBitmap?>(null) }
@@ -380,7 +402,7 @@ private fun SnapshotImage(
             current != null -> Image(
                 bitmap = current,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
             )
             failed -> Text("No image", color = TvColors.TextDim, fontSize = 14.sp)

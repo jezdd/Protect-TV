@@ -26,6 +26,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -48,6 +52,7 @@ fun FullScreenViewer(
     startIndex: Int,
     useRtsps: Boolean,
     audioEnabled: Boolean,
+    snapshotSeconds: Int,
     onExit: (lastIndex: Int) -> Unit,
 ) {
     var index by remember { mutableIntStateOf(startIndex.coerceIn(0, cameras.lastIndex)) }
@@ -137,11 +142,41 @@ fun FullScreenViewer(
                 PlayerStatus.PLAYING -> Unit
             }
         } else {
-            Text(
-                "This camera has no stream available.",
-                color = TvColors.TextDim, fontSize = 20.sp,
-                modifier = Modifier.align(Alignment.Center),
+            // No live stream: show the camera's snapshot, with what the user can do about it.
+            SnapshotImage(
+                api = api,
+                cameraId = camera.id,
+                refreshSeconds = snapshotSeconds,
+                onUpdated = {},
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
             )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.8f))
+                    .padding(horizontal = 32.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (camera.streamsChecked) {
+                    Text("RTSP is off for this camera", color = TvColors.Warning, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "To watch live: UniFi Protect → this camera → Settings → Advanced → turn on RTSP (High is enough).",
+                        color = Color.White, fontSize = 16.sp, textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Then press Back and choose Refresh. Protect TV never changes your Protect settings.",
+                        color = TvColors.TextDim, fontSize = 15.sp, textAlign = TextAlign.Center,
+                    )
+                } else {
+                    Text("Couldn't check this camera's streams", color = TvColors.Warning, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    Text("Press Back and choose Refresh to try again.", color = Color.White, fontSize = 16.sp)
+                }
+            }
         }
 
         AnimatedVisibility(

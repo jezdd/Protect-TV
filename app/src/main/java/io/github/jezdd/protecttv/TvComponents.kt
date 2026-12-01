@@ -46,6 +46,7 @@ object TvColors {
     val Error = Color(0xFFFF6B6B)
     val Live = Color(0xFFFF4D4F)
     val Online = Color(0xFF3DDC84)
+    val Warning = Color(0xFFFFB020)
 }
 
 /** A remote-friendly button with an obvious focus state. */

@@ -7,10 +7,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -35,7 +33,15 @@ data class ProtectCamera(
      * audio track but never sends audio, and the player would wait for it forever.
      */
     val hasAudio: Boolean,
+    /** False if the console couldn't be asked which streams are on (e.g. a network blip). */
+    val streamsChecked: Boolean = true,
 ) {
+    /** RTSP is switched off for every quality: no live video, snapshots only. */
+    val rtspOff: Boolean get() = streamsChecked && streams.isEmpty()
+
+    /** RTSP is on, but only "high", which is too heavy for live grid tiles. */
+    val highOnly: Boolean get() = streamsChecked && streams.isNotEmpty() && streams["medium"] == null && streams["low"] == null
+
     /**
      * Lightweight stream for live grid tiles. Never "high": several full-resolution decodes at
      * once exhaust a FireStick's memory and the system kills the app. Null -> tile shows snapshots.
@@ -100,10 +106,10 @@ class ProtectApiClient(host: String, private val apiKey: String) {
                 async {
                     val id = obj.getString("id")
                     val name = obj.optString("name").ifBlank { "Camera" }
-                    val streams = runCatching { getStreams(id, name) }.getOrDefault(emptyMap())
+                    val streams = getStreams(id, name)
                     val hasAudio = obj.optBoolean("isMicEnabled", true) && obj.optInt("micVolume", 100) > 0
                     Log.i(TAG, "Camera \"$name\" audio: ${if (hasAudio) "on" else "off"}")
-                    ProtectCamera(id, name, streams, hasAudio)
+                    ProtectCamera(id, name, streams ?: emptyMap(), hasAudio, streamsChecked = streams != null)
                 }
             }.awaitAll()
         }.sortedBy { it.name.lowercase() }
@@ -125,28 +131,16 @@ class ProtectApiClient(host: String, private val apiKey: String) {
     }
 
     /**
-     * Returns the camera's RTSPS streams, asking the console to enable any missing quality.
-     * Many consoles only have "high" enabled, but the grid needs "low"/"medium" to stay light.
+     * Returns the RTSPS streams the camera already has switched on. Read-only: this app never
+     * creates, changes or removes streams, because other apps may rely on the existing links.
+     * Qualities that are off are simply not used (the grid falls back to snapshots).
      */
-    private fun getStreams(cameraId: String, cameraName: String): Map<String, String> {
-        val path = "/cameras/$cameraId/rtsps-stream"
+    private fun getStreams(cameraId: String, cameraName: String): Map<String, String>? {
         val streams = runCatching {
-            parseStreams(execute(request(path).header("Accept", "application/json").get().build()))
-        }.getOrDefault(emptyMap()).toMutableMap()
-
-        if (!streams.keys.containsAll(ALL_QUALITIES)) {
-            for (qualities in listOf(ALL_QUALITIES, listOf("medium", "low"), listOf("high"))) {
-                val payload = JSONObject().put("qualities", JSONArray(qualities)).toString()
-                    .toRequestBody("application/json".toMediaType())
-                val created = runCatching {
-                    parseStreams(execute(request(path).header("Accept", "application/json").post(payload).build()))
-                }.onFailure { Log.w(TAG, "Enabling $qualities for $cameraName failed: ${it.message}") }
-                    .getOrDefault(emptyMap())
-                streams.putAll(created)
-                if (streams.keys.containsAll(ALL_QUALITIES)) break
-            }
-        }
-        Log.i(TAG, "Camera \"$cameraName\" streams available: ${streams.keys}")
+            parseStreams(execute(request("/cameras/$cameraId/rtsps-stream").header("Accept", "application/json").get().build()))
+        }.onFailure { Log.w(TAG, "Couldn't read streams for $cameraName: ${it.message}") }
+            .getOrNull()
+        Log.i(TAG, "Camera \"$cameraName\" streams switched on: ${streams?.keys ?: "unknown"}")
         return streams
     }
 
@@ -213,7 +207,6 @@ class ProtectApiClient(host: String, private val apiKey: String) {
 
     companion object {
         private const val TAG = "ProtectTV"
-        private val ALL_QUALITIES = listOf("high", "medium", "low")
 
         private val client: OkHttpClient by lazy {
             OkHttpClient.Builder()
