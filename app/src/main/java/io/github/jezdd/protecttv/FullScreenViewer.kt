@@ -28,7 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.style.TextAlign
+import java.time.LocalTime
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -61,6 +61,8 @@ fun FullScreenViewer(
     var status by remember(index) { mutableStateOf(PlayerStatus.CONNECTING) }
     val focus = remember { FocusRequester() }
     val camera = cameras[index]
+    val stream = camera.liveStream
+    var snapshotTime by remember(camera.id) { mutableStateOf<LocalTime?>(null) }
     // Play without audio when the mic is off, or when the stream hasn't started after a few
     // seconds (an advertised-but-silent audio track stalls the player). Changing this recreates
     // the player rather than switching tracks mid-session, which Media3's RTSP client can't handle.
@@ -110,7 +112,6 @@ fun FullScreenViewer(
             }
             .focusable(),
     ) {
-        val stream = camera.liveStream
         if (stream != null) {
             key(camera.id) {
                 RtspVideoPlayer(
@@ -143,40 +144,16 @@ fun FullScreenViewer(
             }
         } else {
             // No live stream: show the camera's snapshot, with what the user can do about it.
+            // No live stream: show the camera's snapshot, refreshed at the snapshot setting, with a
+            // small always-visible badge so it's clear this isn't live. (RTSP advice is on the grid.)
             SnapshotImage(
                 api = api,
                 cameraId = camera.id,
                 refreshSeconds = snapshotSeconds,
-                onUpdated = {},
+                onUpdated = { snapshotTime = LocalTime.now() },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black.copy(alpha = 0.8f))
-                    .padding(horizontal = 32.dp, vertical = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (camera.streamsChecked) {
-                    Text("RTSP is off for this camera", color = TvColors.Warning, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "To watch live: UniFi Protect → this camera → Settings → Advanced → turn on RTSP (High is enough).",
-                        color = Color.White, fontSize = 16.sp, textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Then press Back and choose Refresh. Protect TV never changes your Protect settings.",
-                        color = TvColors.TextDim, fontSize = 15.sp, textAlign = TextAlign.Center,
-                    )
-                } else {
-                    Text("Couldn't check this camera's streams", color = TvColors.Warning, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(10.dp))
-                    Text("Press Back and choose Refresh to try again.", color = Color.White, fontSize = 16.sp)
-                }
-            }
         }
 
         AnimatedVisibility(
@@ -199,7 +176,31 @@ fun FullScreenViewer(
                         color = Color.White.copy(alpha = 0.75f), fontSize = 15.sp,
                     )
                 }
-                Clock()
+                // Snapshot-only cameras show the snapshot badge here instead (below), so there's
+                // never a "now" time and a "picture taken" time on screen together.
+                if (stream != null) Clock()
+            }
+        }
+
+        // Drawn last so the top bar's shading never dims it. Top right, in the clock's place,
+        // and always visible (the top bar fades, this doesn't).
+        if (stream == null) {
+            val time = snapshotTime?.format(timeFormatter())
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 30.dp, end = 40.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(TvColors.Warning)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    if (time != null) "SNAPSHOT MODE · $time" else "SNAPSHOT MODE",
+                    color = Color.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                )
             }
         }
     }

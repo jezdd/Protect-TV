@@ -441,7 +441,7 @@ private fun TileBadge(text: String, color: Color, modifier: Modifier = Modifier,
 }
 
 @Composable
-private fun timeFormatter(): DateTimeFormatter {
+internal fun timeFormatter(): DateTimeFormatter {
     val context = LocalContext.current
     return remember {
         DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a")
