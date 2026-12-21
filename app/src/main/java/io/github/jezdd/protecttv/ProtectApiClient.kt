@@ -1,27 +1,17 @@
 package io.github.jezdd.protecttv
 
-import android.net.Uri
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocketFactory
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
+import java.net.URI
+import java.net.URISyntaxException
 
 data class ProtectCamera(
     val id: String,
@@ -55,72 +45,125 @@ data class ProtectCamera(
     val liveStream: String? get() = streams["high"] ?: streams["medium"] ?: streams["low"]
 }
 
-class ProtectApiException(message: String) : Exception(message)
+/**
+ * A failure talking to UniFi Protect. The message is always one of the fixed sentences in
+ * [SafeErrors] (or below), safe to show on screen; the original error is kept as [cause] so a
+ * certificate change can still be detected with [findCertificateChange].
+ */
+class ProtectApiException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** The Protect console's name and MAC address (from Protect's /nvrs). */
 data class ConsoleInfo(val name: String?, val mac: String?)
 
-/** Where the console appears in the UniFi Network API. */
-data class NetworkDeviceRef(val siteId: String, val deviceId: String)
-
-/** Latest console load, from the UniFi Network API. Any value may be missing. */
-data class ConsoleStats(val cpuPct: Double?, val memPct: Double?, val uptimeSec: Long?)
-
-/** The key or console has no UniFi Network Integration API (HTTP 401/403/404): stop asking. */
-class NetworkApiUnavailable(message: String) : Exception(message)
-
 /**
- * UniFi consoles ship with a self-signed certificate, so on the local network we accept it.
- * Traffic never leaves the LAN: the only host contacted is the console address you enter.
+ * Turns a stream URL supplied by the console into the URL the player opens, or null if the value
+ * can't be trusted (the stream is then treated as unavailable).
+ *
+ * Only the port, path and query are taken from [consoleUrl], and only after it parses as an
+ * rtsp(s):// URL with a path starting with '/' and no user-info part. The host always comes from
+ * [configuredHost], so a hostile or garbled value (for example "@evil.example/x", which naive
+ * concatenation would turn into rtsp://console:7447@evil.example/x) can never redirect playback.
+ *
+ * By default the console's plain RTSP port (7447) is used, which ExoPlayer plays reliably; with
+ * [useRtsps] the encrypted form is used, always on port 7441.
  */
-object SslHelper {
-    val trustAllManager = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+internal fun buildPlayableUrl(configuredHost: String, consoleUrl: String?, useRtsps: Boolean): String? {
+    val host = ConsoleInput.validateHost(configuredHost).value ?: return null
+    val raw = consoleUrl?.trim().orEmpty()
+    if (raw.isEmpty() || raw.length > 2048) return null
+    if (raw.any { it.code < 0x21 || it.code > 0x7E || it == '\\' }) return null
+    val uri = try {
+        URI(raw)
+    } catch (e: URISyntaxException) {
+        return null
     }
-
-    val sslSocketFactory: SSLSocketFactory by lazy {
-        val sslContext = SSLContext.getInstance("TLS")
-        sslContext.init(null, arrayOf<TrustManager>(trustAllManager), SecureRandom())
-        sslContext.socketFactory
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "rtsps" && scheme != "rtsp") return null
+    if (uri.isOpaque) return null
+    val authority = uri.rawAuthority ?: return null
+    if (uri.host == null || uri.rawUserInfo != null || '@' in authority) return null
+    val path = uri.rawPath
+    if (path.isNullOrEmpty() || !path.startsWith("/") || path == "/") return null
+    if (uri.port != -1 && uri.port !in 1..65535) return null
+    val sourcePort = uri.port.takeIf { it != -1 }
+    val result = if (useRtsps) {
+        val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+        // Always the console's RTSPS port, whatever port the reply named: the certificate pin
+        // for the stream is then made for one known port only, never one chosen by the reply.
+        "rtsps://$host:${Pins.RTSPS_PORT}$path$query"
+    } else {
+        "rtsp://$host:${if (sourcePort == null || sourcePort == Pins.RTSPS_PORT) 7447 else sourcePort}$path"
     }
+    // Belt and braces: whatever was assembled must still point at the configured console.
+    val check = try {
+        URI(result)
+    } catch (e: URISyntaxException) {
+        return null
+    }
+    if (check.rawUserInfo != null || !host.equals(check.host, ignoreCase = true)) return null
+    return result
 }
 
-/** Client for the UniFi Protect local Integration API (UniFi Protect 5.3+), authenticated with X-API-Key. */
+/**
+ * What a failed snapshot read means: nothing to show (null) for ordinary failures, but a
+ * certificate change is rethrown so it can't be mistaken for a missing picture and retried forever.
+ */
+internal fun snapshotFailure(error: Exception): ByteArray? {
+    findCertificateChange(error)?.let { throw it }
+    return null
+}
+
+/**
+ * Reads the stream URLs out of a /rtsps-stream reply, keeping only qualities that are switched on
+ * and whose URL passes [buildPlayableUrl]'s checks.
+ */
+internal fun parseStreamUrls(body: String, configuredHost: String): Map<String, String> {
+    val json = JSONObject(body)
+    val result = mutableMapOf<String, String>()
+    for (q in listOf("high", "medium", "low")) {
+        val url = (if (json.isNull(q)) null else json.opt(q) as? String)?.trim()
+        if (!url.isNullOrEmpty() && buildPlayableUrl(configuredHost, url, useRtsps = true) != null) result[q] = url
+    }
+    return result
+}
+
+/**
+ * Client for the UniFi Protect local Integration API (UniFi Protect 5.3+), authenticated with
+ * X-API-Key. Read-only: every request is a GET, sent through [ConsoleHttp] (pinned TLS, no
+ * redirects, configured host only).
+ */
 class ProtectApiClient(host: String, private val apiKey: String) {
 
-    /** Bare host/IP the user typed, without scheme, path or port. */
-    val host: String = host.trim()
-        .removePrefix("https://").removePrefix("http://")
-        .substringBefore('/')
-        .substringBefore(':')
+    private val hostInput = host
 
-    private val base = "https://${this.host}/proxy/protect/integration/v1"
+    /** Validated bare host/IP, without scheme, path or port. Empty if the stored value is invalid. */
+    val host: String = ConsoleInput.validateHost(host).value.orEmpty()
 
-    private fun request(path: String): Request.Builder =
-        Request.Builder().url(base + path).header("X-API-Key", apiKey.trim())
+    /** @throws ConsoleConfigException if the stored address or key is unusable. */
+    private fun target(): ConsoleHttp.Target = ConsoleHttp.target(hostInput, apiKey)
 
     suspend fun fetchCameras(): List<ProtectCamera> = withContext(Dispatchers.IO) {
-        val body = execute(request("/cameras").header("Accept", "application/json").get().build())
+        val body = execute("/cameras")
         val array = try {
             JSONArray(body)
         } catch (e: Exception) {
-            throw ProtectApiException("Unexpected reply from ${this@ProtectApiClient.host}. Is this a UniFi Protect console?")
+            throw ProtectApiException(SafeErrors.BAD_REPLY, e)
         }
 
         val connected = (0 until array.length())
-            .map { array.getJSONObject(it) }
-            .filter { it.optString("state") == "CONNECTED" }
+            .mapNotNull { array.optJSONObject(it) }
+            .filter { it.opt("state") == "CONNECTED" }
+            // The id goes into request paths, so ignore anything that doesn't look like one.
+            .filter { ConsoleInput.isSafePathId(it.opt("id") as? String) }
 
         coroutineScope {
             connected.map { obj ->
                 async {
                     val id = obj.getString("id")
-                    val name = obj.optString("name").ifBlank { "Camera" }
-                    val streams = getStreams(id, name)
+                    val name = (if (obj.isNull("name")) null else obj.opt("name") as? String)
+                        ?.trim().orEmpty().ifBlank { "Camera" }
+                    val streams = getStreams(id)
                     val hasAudio = obj.optBoolean("isMicEnabled", true) && obj.optInt("micVolume", 100) > 0
-                    Log.i(TAG, "Camera \"$name\" audio: ${if (hasAudio) "on" else "off"}")
                     ProtectCamera(id, name, streams ?: emptyMap(), hasAudio, streamsChecked = streams != null)
                 }
             }.awaitAll()
@@ -132,160 +175,82 @@ class ProtectApiClient(host: String, private val apiKey: String) {
      * Returns null on any failure: it's only used in the header, so it must never stop the cameras loading.
      */
     suspend fun fetchConsoleInfo(): ConsoleInfo? = withContext(Dispatchers.IO) {
-        runCatching {
-            val body = execute(request("/nvrs").header("Accept", "application/json").get().build()).trim()
+        try {
+            val body = execute("/nvrs").trim()
             // Documented as a single object; accept an array too, to be safe across Protect versions.
             val nvr = if (body.startsWith("[")) JSONArray(body).optJSONObject(0) else JSONObject(body)
             nvr?.let {
-                ConsoleInfo(
-                    name = it.optString("name").trim().takeIf { n -> n.isNotEmpty() && n != "null" },
-                    mac = it.optString("mac").takeIf { m -> m.isNotBlank() && m != "null" },
-                )
+                fun text(key: String) = (if (it.isNull(key)) null else it.opt(key) as? String)?.trim()?.takeIf { v -> v.isNotEmpty() }
+                ConsoleInfo(name = text("name"), mac = text("mac"))
             }
-        }.onFailure { Log.w(TAG, "Couldn't read console info: ${it.message}") }
-            .getOrNull()
-            ?.also { Log.i(TAG, "Connected to console \"${it.name}\"") }
-    }
-
-    // ---- UniFi Network Integration API (read-only), for the console's CPU / memory / uptime ----
-
-    private val networkBase = "https://${this.host}/proxy/network/integration/v1"
-
-    /** GET only. 401/403/404 mean this key or console has no Network API: [NetworkApiUnavailable]. */
-    private fun networkGet(path: String): JSONObject {
-        val req = Request.Builder().url(networkBase + path)
-            .header("X-API-Key", apiKey.trim())
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (resp.code == 401 || resp.code == 403 || resp.code == 404) throw NetworkApiUnavailable("HTTP ${resp.code}")
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            return JSONObject(text)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ConsoleHttp.logFailure("Couldn't read console info", e)
+            null
         }
     }
-
-    /**
-     * Finds the console in the Network app's device list: by MAC address (from Protect), or
-     * failing that the first UniFi OS gateway / NVR. Null if it isn't listed.
-     */
-    suspend fun findConsoleInNetwork(consoleMac: String?): NetworkDeviceRef? = withContext(Dispatchers.IO) {
-        val wanted = consoleMac?.let(::normalizeMac)
-        var fallback: NetworkDeviceRef? = null
-        val sites = networkGet("/sites").optJSONArray("data") ?: return@withContext null
-        for (i in 0 until sites.length()) {
-            val siteId = sites.getJSONObject(i).optString("id")
-            val devices = networkGet("/sites/$siteId/devices?limit=200").optJSONArray("data") ?: continue
-            for (j in 0 until devices.length()) {
-                val d = devices.getJSONObject(j)
-                val ref = NetworkDeviceRef(siteId, d.optString("id"))
-                if (wanted != null && normalizeMac(d.optString("macAddress")) == wanted) return@withContext ref
-                if (fallback == null && CONSOLE_MODELS.containsMatchIn(d.optString("model"))) fallback = ref
-            }
-        }
-        fallback
-    }
-
-    /** Latest CPU / memory / uptime for the console. */
-    suspend fun fetchConsoleStats(ref: NetworkDeviceRef): ConsoleStats = withContext(Dispatchers.IO) {
-        val json = networkGet("/sites/${ref.siteId}/devices/${ref.deviceId}/statistics/latest")
-        fun num(key: String): Double? = if (json.has(key) && !json.isNull(key)) json.optDouble(key).takeIf { !it.isNaN() } else null
-        ConsoleStats(
-            cpuPct = num("cpuUtilizationPct"),
-            memPct = num("memoryUtilizationPct"),
-            uptimeSec = num("uptimeSec")?.toLong(),
-        )
-    }
-
-    private fun normalizeMac(mac: String): String = mac.filter { it.isLetterOrDigit() }.lowercase()
 
     /**
      * Returns the RTSPS streams the camera already has switched on. Read-only: this app never
      * creates, changes or removes streams, because other apps may rely on the existing links.
      * Qualities that are off are simply not used (the grid falls back to snapshots).
      */
-    private fun getStreams(cameraId: String, cameraName: String): Map<String, String>? {
-        val streams = runCatching {
-            parseStreams(execute(request("/cameras/$cameraId/rtsps-stream").header("Accept", "application/json").get().build()))
-        }.onFailure { Log.w(TAG, "Couldn't read streams for $cameraName: ${it.message}") }
-            .getOrNull()
-        Log.i(TAG, "Camera \"$cameraName\" streams switched on: ${streams?.keys ?: "unknown"}")
+    private fun getStreams(cameraId: String): Map<String, String>? {
+        val streams = try {
+            parseStreamUrls(execute("/cameras/$cameraId/rtsps-stream"), host)
+        } catch (e: Exception) {
+            ConsoleHttp.logFailure("Couldn't read camera streams", e)
+            null
+        }
+        Log.i(TAG, "Camera streams switched on: ${streams?.keys ?: "unknown"}")
         return streams
     }
 
-    private fun parseStreams(body: String): Map<String, String> {
-        val json = JSONObject(body)
-        val result = mutableMapOf<String, String>()
-        for (q in listOf("high", "medium", "low")) {
-            val url = json.optString(q, "")
-            if (url.isNotBlank() && url != "null") result[q] = url
-        }
-        return result
+    /**
+     * JPEG snapshot of a camera, or null if unavailable. Blocking: call from Dispatchers.IO.
+     *
+     * @throws ConsoleCertificateChangedException if the console no longer presents its pinned
+     *   certificate. That is never reported as "no image": the caller must stop and tell the user.
+     */
+    @Throws(ConsoleCertificateChangedException::class)
+    fun fetchSnapshot(cameraId: String): ByteArray? = try {
+        if (!ConsoleInput.isSafePathId(cameraId)) null
+        else ConsoleHttp.execute(target(), "$BASE/cameras/$cameraId/snapshot", accept = "image/jpeg")
+            .use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+    } catch (e: Exception) {
+        snapshotFailure(e)
     }
-
-    /** JPEG snapshot of a camera, or null if unavailable. Blocking: call from Dispatchers.IO. */
-    fun fetchSnapshot(cameraId: String): ByteArray? = runCatching {
-        client.newCall(
-            request("/cameras/$cameraId/snapshot").header("Accept", "image/jpeg").get().build()
-        ).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
-    }.getOrNull()
 
     /**
-     * Converts a console stream URL into the one the player should open.
-     * By default we use the console's plain RTSP port (7447), which ExoPlayer plays reliably;
-     * with [useRtsps] the encrypted rtsps://:7441 URL is used as-is.
+     * Converts a console stream URL into the one the player should open, always addressed to the
+     * configured console. Null if the console-supplied value fails validation: treat the stream
+     * as unavailable. See [buildPlayableUrl].
      */
-    fun playableUrl(url: String, useRtsps: Boolean): String {
-        val uri = Uri.parse(url)
-        val path = uri.encodedPath.orEmpty()
-        return if (useRtsps) {
-            val port = if (uri.port > 0) uri.port else 7441
-            val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
-            "rtsps://$host:$port$path$query"
-        } else {
-            val port = if (uri.port <= 0 || uri.port == 7441) 7447 else uri.port
-            "rtsp://$host:$port$path"
-        }
-    }
+    fun playableUrl(url: String, useRtsps: Boolean): String? = buildPlayableUrl(host, url, useRtsps)
 
-    private fun execute(req: Request): String {
+    /** GET [path] below the Protect API base and return the body, or throw a safe-to-show error. */
+    private fun execute(path: String): String {
         try {
-            client.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw ProtectApiException(httpError(resp.code))
-                return text
+            ConsoleHttp.execute(target(), BASE + path).use { resp ->
+                if (!resp.isSuccessful) throw ConsoleHttpException(resp.code)
+                return resp.body?.string().orEmpty()
             }
-        } catch (e: ProtectApiException) {
-            throw e
-        } catch (e: UnknownHostException) {
-            throw ProtectApiException("Can't find a console at \"$host\". Check the IP address.")
-        } catch (e: ConnectException) {
-            throw ProtectApiException("Couldn't connect to $host. Check the IP address and that this TV is on the same network as the console.")
-        } catch (e: SocketTimeoutException) {
-            throw ProtectApiException("$host didn't respond in time. Check the IP address.")
+        } catch (e: ConsoleHttpException) {
+            throw ProtectApiException(httpError(e.code), e)
         } catch (e: IOException) {
-            throw ProtectApiException("Network error: ${e.message ?: e.javaClass.simpleName}")
+            throw ProtectApiException(SafeErrors.userText(e), e)
         }
     }
 
     private fun httpError(code: Int): String = when (code) {
-        401, 403 -> "The API key was rejected (HTTP $code). Create a new one in UniFi OS → Settings → Control Plane → Integrations."
-        404 -> "UniFi Protect Integration API not found (HTTP 404). Update UniFi Protect to version 5.3 or later."
-        else -> "The console returned an error (HTTP $code)."
+        404 -> PROTECT_NOT_FOUND
+        else -> SafeErrors.httpText(code)
     }
 
     companion object {
         private const val TAG = "ProtectTV"
-        private val CONSOLE_MODELS = Regex("Dream Machine|Dream Router|Cloud Gateway|Cloud Key|UDM|UDR|UCG|UXG|UNVR|UCK|NVR", RegexOption.IGNORE_CASE)
-
-        private val client: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .sslSocketFactory(SslHelper.sslSocketFactory, SslHelper.trustAllManager)
-                .hostnameVerifier { _, _ -> true }
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .build()
-        }
+        private const val BASE = "/proxy/protect/integration/v1"
+        const val PROTECT_NOT_FOUND = "UniFi Protect Integration API not found. Update UniFi Protect to version 5.3 or later."
     }
 }

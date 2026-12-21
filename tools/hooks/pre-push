@@ -1,0 +1,69 @@
+#!/bin/sh
+# Pre-push security gate. Blocks a push if any commit being pushed contains a secret or
+# private network data. Enable once per clone:  git config core.hooksPath tools/hooks
+#
+# Two layers:
+#  1. Generic patterns (key material, keystores, hard-coded API keys).
+#  2. A local denylist of exact strings that must never be published (real API keys, MAC and IP
+#     addresses, device names). It lives OUTSIDE version control at .git/secret-denylist, one
+#     string per line, so the secrets themselves are never committed.
+zero=0000000000000000000000000000000000000000
+remote_name="$1"
+deny="$(git rev-parse --git-dir)/secret-denylist"
+fail=0
+
+if [ ! -s "$deny" ]; then
+  echo "pre-push: $deny is missing or empty; refusing to push without the local denylist." >&2
+  exit 1
+fi
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue                     # branch deletion
+  if [ "$remote_sha" = "$zero" ]; then
+    # New branch: everything not yet on THIS remote (commits that only exist on some other,
+    # perhaps private, remote are still scanned).
+    range="$local_sha --not --remotes=$remote_name"
+  elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    range="$remote_sha..$local_sha"
+  else
+    # The remote tip is not known locally (e.g. a forced push over unfetched commits): scan it all.
+    range="$local_sha --not --remotes=$remote_name"
+  fi
+
+  # Added lines only, across every commit in the range (so secrets in history are caught too).
+  # Identity lines are included so a private email in author/committer fields is caught as well.
+  if ! log=$(git log -p --no-color --format='commit %H%nidentity %an <%ae> %cn <%ce>%nmessage %B' $range); then
+    echo "pre-push: could not read the commits being pushed ($local_ref); refusing to push unscanned." >&2
+    exit 1
+  fi
+  added=$(printf '%s\n' "$log" | grep -E '^(\+|commit |identity |message )' | grep -v -E '^\+\+\+ (b/|/dev/null)' || true)
+
+  hits=$(printf '%s\n' "$added" | grep -c -F -f "$deny")
+  if [ "$hits" -gt 0 ]; then
+    echo "pre-push: BLOCKED ($local_ref): $hits added line(s) contain a denylisted secret or private network value." >&2
+    echo "pre-push: locate them with:  git log -p $range | grep -n -F -f \"$deny\"" >&2
+    fail=1
+  fi
+
+  pat='-----BEGIN [A-Z ]*PRIVATE KEY-----|X-API-K[Ee][Yy]["'"'"': ]+[A-Za-z0-9_-]{20,}|(api[_-]?key|apiKey|storePassword|keyPassword)[[:space:]]*[=:][[:space:]]*["'"'"'][A-Za-z0-9_+/=-]{16,}["'"'"']|gh[op]_[A-Za-z0-9]{20,}'
+  hits=$(printf '%s\n' "$added" | grep -n -E -e "$pat" | cut -c1-60)
+  if [ -n "$hits" ]; then
+    echo "pre-push: BLOCKED ($local_ref): something that looks like a credential:" >&2
+    printf '%s…\n' "$hits" >&2
+    fail=1
+  fi
+
+  files=$(git log --no-color --format= --name-only --diff-filter=AM $range | sort -u | grep -E '\.(jks|keystore|p12|pfx|pem|apk)$|(^|/)(keystore|local)\.properties$|(^|/)\.env' || true)
+  if [ -n "$files" ]; then
+    echo "pre-push: BLOCKED ($local_ref): files that must not be published:" >&2
+    printf '%s\n' "$files" >&2
+    fail=1
+  fi
+done
+
+if [ "$fail" -ne 0 ]; then
+  echo "pre-push: push refused. Remove the content (rewrite the commit if needed) and try again." >&2
+  exit 1
+fi
+echo "pre-push: secret scan passed." >&2
+exit 0

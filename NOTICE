@@ -10,7 +10,9 @@ licensed under the Apache License, Version 2.0.
 
 Modification: reader/RtpOpusReader.java was changed to accept Opus audio sent
 without in-band OpusHead/OpusTags packets (RFC 7587), as UniFi Protect does.
-All other bundled files are unmodified.
+RtpExtractor.java was changed to take each track's first RTP timestamp from the first packet
+received instead of the "rtptime" of the PLAY response's RTP-Info header, because UniFi Protect
+announces rtptime=0 for every track. All other bundled files are unmodified.
 
 UniFi and UniFi Protect are trademarks of Ubiquiti Inc. This project is not
 affiliated with, endorsed by, or sponsored by Ubiquiti Inc.
@@ -19,3 +21,14 @@ The launcher banner (app/src/main/res/drawable-xhdpi/banner.png, master copy art
 contains the text
 "Protect TV" set in Inter Bold by Rasmus Andersson, converted to outlines (see art/make_banner.py).
 Inter is licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
+
+The app's typeface is Inter by Rasmus Andersson, Copyright (c) 2016 The Inter Project Authors
+(https://github.com/rsms/inter). Four static fonts from the official Inter 4.1 release
+(Inter-Medium, Inter-SemiBold, Inter-Bold and Inter-ExtraBold) are bundled unmodified, renamed
+to app/src/main/res/font/inter_medium.ttf, inter_semibold.ttf, inter_bold.ttf and
+inter_extrabold.ttf. Inter is licensed under the SIL Open Font License, Version 1.1
+(https://openfontlicense.org).
+The full text of that licence, as shipped with Inter 4.1, is in LICENSES/OFL-Inter.txt.
+
+Permissions: besides network access, the app declares REQUEST_INSTALL_PACKAGES, used only to hand an update that
+it has verified to Android's installer, which asks the user. Update checks contact github.com (off by default).

@@ -151,9 +151,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     if (!firstPacketRead) {
       // firstTimestamp and firstSequenceNumber are transmitted over RTSP. There is no guarantee
       // that they arrive before the RTP packets. We use whichever comes first.
-      if (firstTimestamp == C.TIME_UNSET) {
-        firstTimestamp = packet.timestamp;
-      }
+      // ProtectTV patch: always time a track from its own first packet, never from the "rtptime"
+      // of the PLAY response's RTP-Info header. UniFi Protect answers "rtptime=0" for every track
+      // whatever the stream's real RTP timestamps are. The H.264/H.265 readers ignore the value
+      // and start at zero, but the audio readers (Opus, AAC, ...) believed it, so audio samples
+      // were stamped hours ahead of the video and playback stalled as soon as audio started.
+      // Upstream: if (firstTimestamp == C.TIME_UNSET) { firstTimestamp = packet.timestamp; }
+      firstTimestamp = packet.timestamp;
       if (firstSequenceNumber == C.INDEX_UNSET) {
         firstSequenceNumber = packet.sequenceNumber;
       }

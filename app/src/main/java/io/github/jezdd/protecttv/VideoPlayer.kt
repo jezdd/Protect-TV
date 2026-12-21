@@ -7,6 +7,7 @@ import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,9 @@ import kotlinx.coroutines.delay
 
 enum class PlayerStatus { CONNECTING, PLAYING, ERROR }
 
+/** How long a connection refused for a certificate mismatch waits before it is tried once more. */
+internal const val CERTIFICATE_RECHECK_MS = 30_000L
+
 /**
  * Low-latency RTSP(S) player. Reconnects automatically if the stream drops.
  *
@@ -49,6 +53,12 @@ fun RtspVideoPlayer(
     val context = LocalContext.current
     val currentOnStatus by rememberUpdatedState(onStatus)
     var retryCount by remember(url) { mutableIntStateOf(0) }
+    // A certificate mismatch on this stream's own host and port: retrying every few seconds would
+    // only repeat the refused handshake, so reconnecting waits (see the retry effect below).
+    val certificateAlert by ConsoleHttp.certificateAlert.collectAsState()
+    val blockedBy = remember(certificateAlert, url) {
+        streamCertificateChange(certificateAlert, runCatching { Uri.parse(url).host }.getOrNull(), url)
+    }
 
     val player = remember(url, muted) {
         val loadControl = DefaultLoadControl.Builder()
@@ -69,10 +79,21 @@ fun RtspVideoPlayer(
         val factory = RtspMediaSource.Factory()
             .setForceUseRtpTcp(true)
             .setTimeoutMs(10_000)
+        val uri = Uri.parse(url)
         if (url.startsWith("rtsps", ignoreCase = true)) {
-            factory.setSocketFactory(SslHelper.sslSocketFactory)
+            // TLS pinned to the console's certificate (trust on first use), like the API calls.
+            // The URL was built by ProtectApiClient.playableUrl, so its host is the configured console.
+            val pinned = runCatching {
+                ConsoleHttp.rtspsSocketFactory(uri.host.orEmpty(), if (uri.port > 0) uri.port else Pins.RTSPS_PORT)
+            }.getOrNull()
+            if (pinned == null) {
+                // Never fall back to an unpinned (or plain) socket for an encrypted stream.
+                currentOnStatus(PlayerStatus.ERROR, "INVALID_STREAM_ADDRESS")
+                return@DisposableEffect onDispose { player.release() }
+            }
+            factory.setSocketFactory(pinned)
         }
-        val source = factory.createMediaSource(MediaItem.fromUri(Uri.parse(url)))
+        val source = factory.createMediaSource(MediaItem.fromUri(uri))
 
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -97,7 +118,8 @@ fun RtspVideoPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.w("ProtectTV", "Playback error: ${error.errorCodeName}", error)
+                // Class names only: the error's message and stack trace can contain the stream URL.
+                Log.w("ProtectTV", "Playback error: ${error.errorCodeName} (${SafeErrors.logText(error.cause)})")
                 currentOnStatus(PlayerStatus.ERROR, error.errorCodeName)
                 retryCount++
             }
@@ -113,8 +135,16 @@ fun RtspVideoPlayer(
         }
     }
 
-    LaunchedEffect(player, retryCount) {
-        if (retryCount > 0) {
+    LaunchedEffect(player, retryCount, blockedBy) {
+        if (blockedBy != null) {
+            // The console's stream certificate doesn't match the pinned one. Stop the 3-second
+            // retry loop; look once more after a while in case the pinned certificate is back.
+            // Dropping the alert restarts this effect, which then reconnects; if the mismatch is
+            // still there the handshake raises the alert again. Trusting the new certificate
+            // also clears the alert, with the same result.
+            delay(CERTIFICATE_RECHECK_MS)
+            ConsoleHttp.dismissAlert(blockedBy)
+        } else if (retryCount > 0) {
             delay(3_000)
             player.prepare()
         }
