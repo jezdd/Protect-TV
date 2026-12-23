@@ -25,7 +25,7 @@ android {
         targetSdk = 34
         // CI passes versionName from the release tag (v1.2.3 -> "1.2.3"); local builds use the default.
         // versionCode is derived from it (1.2.3 -> 10203) so local test builds and releases agree.
-        val appVersion = (project.findProperty("versionName") as String?) ?: "1.3.2"
+        val appVersion = (project.findProperty("versionName") as String?) ?: "1.3.3"
         val (major, minor, patch) = (appVersion.split('.').mapNotNull { it.toIntOrNull() } + listOf(0, 0, 0))
         versionName = appVersion
         versionCode = major * 10_000 + minor * 100 + patch
@@ -93,4 +93,6 @@ dependencies {
     compileOnly("com.google.errorprone:error_prone_annotations:2.26.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // the real org.json; Android's is only a stub on the PC
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

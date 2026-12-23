@@ -78,7 +78,8 @@ To update, install the newer APK over the old one. Your settings are kept.
   on a home network. Encrypted RTSPS (port 7441) is an option in Settings.
 - The app only uses the streams you've already switched on. The grid uses Medium (or Low with more than 4 cameras)
   and shows snapshots if neither is on; full screen uses the best stream that's on.
-- It only ever sends read requests (GET) to the console.
+- It only ever sends read requests (GET) to the console. A built-in check blocks anything else, and any request to a
+  different address. Redirects aren't followed, so your API key can't be passed on.
 - Console status (CPU, memory, uptime) comes from the console's **UniFi Network** Integration API, read-only, using
   the same API key. If your key or console has no Network API access, the status is simply not shown.
 - The console uses a self-signed certificate, so the app accepts it. It only ever connects to the address you enter.

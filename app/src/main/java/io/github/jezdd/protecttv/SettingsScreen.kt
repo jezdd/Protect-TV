@@ -177,8 +177,9 @@ fun SettingsScreen(
                     text = "Save & connect",
                     primary = true,
                     onClick = {
-                        if (host.text.isBlank() || key.isBlank()) {
-                            error = "Enter both the console IP address and the API key."
+                        val problem = ConsoleInput.validateHost(host.text).error ?: ConsoleInput.validateApiKey(key).error
+                        if (problem != null) {
+                            error = problem
                         } else {
                             onSave(
                                 AppSettings(

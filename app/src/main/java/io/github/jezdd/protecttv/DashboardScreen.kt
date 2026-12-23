@@ -99,7 +99,7 @@ fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "Couldn't connect to UniFi Protect."
+            error = (e as? ProtectApiException)?.message ?: "Couldn't connect to UniFi Protect."
         }
         loading = false
     }
@@ -364,12 +364,12 @@ private fun CameraTile(
             .background(Color.Black)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
-        val stream = camera.gridStream(cameraCount)
+        val stream = camera.gridStream(cameraCount)?.let { api.playableUrl(it, useRtsps) }
         val isLive = live && stream != null
         var snapshotTime by remember(camera.id) { mutableStateOf<LocalTime?>(null) }
         if (isLive) {
             RtspVideoPlayer(
-                url = api.playableUrl(stream, useRtsps),
+                url = stream,
                 muted = true,
                 fill = true,
                 textureView = true,

@@ -1,6 +1,5 @@
 package io.github.jezdd.protecttv
 
-import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -33,7 +32,7 @@ data class ProtectCamera(
      * audio track but never sends audio, and the player would wait for it forever.
      */
     val hasAudio: Boolean,
-    /** False if the console couldn't be asked which streams are on (e.g. a network blip). */
+    /** False if it isn't known for sure which streams are on (e.g. a network blip, or a link that made no sense). */
     val streamsChecked: Boolean = true,
 ) {
     /** RTSP is switched off for every quality: no live video, snapshots only. */
@@ -87,22 +86,45 @@ object SslHelper {
     }
 }
 
-/** Client for the UniFi Protect local Integration API (UniFi Protect 5.3+), authenticated with X-API-Key. */
-class ProtectApiClient(host: String, private val apiKey: String) {
+/** The stream links a console reply contained. [complete] is false if any had to be ignored. */
+internal data class StreamLinks(val links: Map<String, String>, val complete: Boolean)
 
-    /** Bare host/IP the user typed, without scheme, path or port. */
-    val host: String = host.trim()
-        .removePrefix("https://").removePrefix("http://")
-        .substringBefore('/')
-        .substringBefore(':')
+/** Reads the streams that are switched on, ignoring any link that isn't a proper stream link. */
+internal fun parseStreamLinks(body: String, host: String): StreamLinks {
+    val json = JSONObject(body)
+    val all = listOf("high", "medium", "low")
+        .associateWith { json.optString(it, "") }
+        .filterValues { it.isNotBlank() && it != "null" }
+    val good = all.filterValues { buildPlayableUrl(host, it, useRtsps = false) != null }
+    return StreamLinks(good, complete = good.size == all.size)
+}
+
+/** Client for the UniFi Protect local Integration API (UniFi Protect 5.3+), authenticated with X-API-Key. */
+class ProtectApiClient(host: String, apiKey: String) {
+
+    private val checkedHost = ConsoleInput.validateHost(host)
+    private val checkedKey = ConsoleInput.validateApiKey(apiKey)
+
+    /** Bare host/IP the user typed, without scheme, path or port. Empty if it isn't valid. */
+    val host: String = checkedHost.value.orEmpty()
+
+    /** Can only read, and only from [host]. */
+    private val client by lazy { sharedClient.limitedToConsole(this.host) }
 
     private val base = "https://${this.host}/proxy/protect/integration/v1"
 
-    private fun request(path: String): Request.Builder =
-        Request.Builder().url(base + path).header("X-API-Key", apiKey.trim())
+    /** A read request to the console. Nothing is sent if the saved address or key isn't valid. */
+    private fun request(url: String, accept: String = "application/json"): Request {
+        (checkedHost.error ?: checkedKey.error)?.let { throw ProtectApiException(it) }
+        return Request.Builder().url(url)
+            .header("X-API-Key", checkedKey.value.orEmpty())
+            .header("Accept", accept)
+            .get()
+            .build()
+    }
 
     suspend fun fetchCameras(): List<ProtectCamera> = withContext(Dispatchers.IO) {
-        val body = execute(request("/cameras").header("Accept", "application/json").get().build())
+        val body = execute(request("$base/cameras"))
         val array = try {
             JSONArray(body)
         } catch (e: Exception) {
@@ -121,7 +143,7 @@ class ProtectApiClient(host: String, private val apiKey: String) {
                     val streams = getStreams(id, name)
                     val hasAudio = obj.optBoolean("isMicEnabled", true) && obj.optInt("micVolume", 100) > 0
                     Log.i(TAG, "Camera \"$name\" audio: ${if (hasAudio) "on" else "off"}")
-                    ProtectCamera(id, name, streams ?: emptyMap(), hasAudio, streamsChecked = streams != null)
+                    ProtectCamera(id, name, streams?.links ?: emptyMap(), hasAudio, streamsChecked = streams?.complete == true)
                 }
             }.awaitAll()
         }.sortedBy { it.name.lowercase() }
@@ -133,7 +155,7 @@ class ProtectApiClient(host: String, private val apiKey: String) {
      */
     suspend fun fetchConsoleInfo(): ConsoleInfo? = withContext(Dispatchers.IO) {
         runCatching {
-            val body = execute(request("/nvrs").header("Accept", "application/json").get().build()).trim()
+            val body = execute(request("$base/nvrs")).trim()
             // Documented as a single object; accept an array too, to be safe across Protect versions.
             val nvr = if (body.startsWith("[")) JSONArray(body).optJSONObject(0) else JSONObject(body)
             nvr?.let {
@@ -153,12 +175,7 @@ class ProtectApiClient(host: String, private val apiKey: String) {
 
     /** GET only. 401/403/404 mean this key or console has no Network API: [NetworkApiUnavailable]. */
     private fun networkGet(path: String): JSONObject {
-        val req = Request.Builder().url(networkBase + path)
-            .header("X-API-Key", apiKey.trim())
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
+        client.newCall(request(networkBase + path)).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (resp.code == 401 || resp.code == 403 || resp.code == 404) throw NetworkApiUnavailable("HTTP ${resp.code}")
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
@@ -205,49 +222,24 @@ class ProtectApiClient(host: String, private val apiKey: String) {
      * creates, changes or removes streams, because other apps may rely on the existing links.
      * Qualities that are off are simply not used (the grid falls back to snapshots).
      */
-    private fun getStreams(cameraId: String, cameraName: String): Map<String, String>? {
+    private fun getStreams(cameraId: String, cameraName: String): StreamLinks? {
         val streams = runCatching {
-            parseStreams(execute(request("/cameras/$cameraId/rtsps-stream").header("Accept", "application/json").get().build()))
+            parseStreamLinks(execute(request("$base/cameras/$cameraId/rtsps-stream")), host)
         }.onFailure { Log.w(TAG, "Couldn't read streams for $cameraName: ${it.message}") }
             .getOrNull()
-        Log.i(TAG, "Camera \"$cameraName\" streams switched on: ${streams?.keys ?: "unknown"}")
+        Log.i(TAG, "Camera \"$cameraName\" streams switched on: ${streams?.links?.keys ?: "unknown"}")
         return streams
-    }
-
-    private fun parseStreams(body: String): Map<String, String> {
-        val json = JSONObject(body)
-        val result = mutableMapOf<String, String>()
-        for (q in listOf("high", "medium", "low")) {
-            val url = json.optString(q, "")
-            if (url.isNotBlank() && url != "null") result[q] = url
-        }
-        return result
     }
 
     /** JPEG snapshot of a camera, or null if unavailable. Blocking: call from Dispatchers.IO. */
     fun fetchSnapshot(cameraId: String): ByteArray? = runCatching {
         client.newCall(
-            request("/cameras/$cameraId/snapshot").header("Accept", "image/jpeg").get().build()
+            request("$base/cameras/$cameraId/snapshot", accept = "image/jpeg")
         ).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
     }.getOrNull()
 
-    /**
-     * Converts a console stream URL into the one the player should open.
-     * By default we use the console's plain RTSP port (7447), which ExoPlayer plays reliably;
-     * with [useRtsps] the encrypted rtsps://:7441 URL is used as-is.
-     */
-    fun playableUrl(url: String, useRtsps: Boolean): String {
-        val uri = Uri.parse(url)
-        val path = uri.encodedPath.orEmpty()
-        return if (useRtsps) {
-            val port = if (uri.port > 0) uri.port else 7441
-            val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
-            "rtsps://$host:$port$path$query"
-        } else {
-            val port = if (uri.port <= 0 || uri.port == 7441) 7447 else uri.port
-            "rtsp://$host:$port$path"
-        }
-    }
+    /** The link the player should open for one of the console's stream links. See [buildPlayableUrl]. */
+    fun playableUrl(link: String, useRtsps: Boolean): String? = buildPlayableUrl(host, link, useRtsps)
 
     private fun execute(req: Request): String {
         try {
@@ -265,13 +257,15 @@ class ProtectApiClient(host: String, private val apiKey: String) {
         } catch (e: SocketTimeoutException) {
             throw ProtectApiException("$host didn't respond in time. Check the IP address.")
         } catch (e: IOException) {
-            throw ProtectApiException("Network error: ${e.message ?: e.javaClass.simpleName}")
+            Log.w(TAG, "Request failed: ${e.javaClass.simpleName}")
+            throw ProtectApiException("Network error while talking to $host. Check the connection and try again.")
         }
     }
 
     private fun httpError(code: Int): String = when (code) {
         401, 403 -> "The API key was rejected (HTTP $code). Create a new one in UniFi OS → Settings → Control Plane → Integrations."
         404 -> "UniFi Protect Integration API not found (HTTP 404). Update UniFi Protect to version 5.3 or later."
+        in 300..399 -> "$host tried to send the app to another address, so it stopped (HTTP $code). Check this is your UniFi console's IP address."
         else -> "The console returned an error (HTTP $code)."
     }
 
@@ -279,7 +273,7 @@ class ProtectApiClient(host: String, private val apiKey: String) {
         private const val TAG = "ProtectTV"
         private val CONSOLE_MODELS = Regex("Dream Machine|Dream Router|Cloud Gateway|Cloud Key|UDM|UDR|UCG|UXG|UNVR|UCK|NVR", RegexOption.IGNORE_CASE)
 
-        private val client: OkHttpClient by lazy {
+        private val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .sslSocketFactory(SslHelper.sslSocketFactory, SslHelper.trustAllManager)
                 .hostnameVerifier { _, _ -> true }

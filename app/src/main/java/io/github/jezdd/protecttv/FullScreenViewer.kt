@@ -61,7 +61,7 @@ fun FullScreenViewer(
     var status by remember(index) { mutableStateOf(PlayerStatus.CONNECTING) }
     val focus = remember { FocusRequester() }
     val camera = cameras[index]
-    val stream = camera.liveStream
+    val stream = camera.liveStream?.let { api.playableUrl(it, useRtsps) }
     var snapshotTime by remember(camera.id) { mutableStateOf<LocalTime?>(null) }
     // Play without audio when the mic is off, or when the stream hasn't started after a few
     // seconds (an advertised-but-silent audio track stalls the player). Changing this recreates
@@ -115,7 +115,7 @@ fun FullScreenViewer(
         if (stream != null) {
             key(camera.id) {
                 RtspVideoPlayer(
-                    url = api.playableUrl(stream, useRtsps),
+                    url = stream,
                     muted = audioOff,
                     fill = false,
                     textureView = false,
