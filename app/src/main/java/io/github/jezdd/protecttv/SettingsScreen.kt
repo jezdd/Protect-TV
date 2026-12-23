@@ -35,8 +35,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -50,7 +52,11 @@ fun SettingsScreen(
     onSave: (AppSettings) -> Unit,
     onCancel: () -> Unit,
 ) {
-    var host by remember { mutableStateOf(initial.host) }
+    // First-time setup starts with the usual UniFi address. The cursor goes at the end so it's easy to change.
+    var host by remember {
+        val start = initial.host.ifBlank { AppSettings.DEFAULT_HOST }
+        mutableStateOf(TextFieldValue(start, TextRange(start.length)))
+    }
     var key by remember { mutableStateOf(initial.apiKey) }
     var liveGrid by remember { mutableStateOf(initial.liveGrid) }
     var snapshotSeconds by remember { mutableStateOf(initial.snapshotSeconds) }
@@ -109,7 +115,7 @@ fun SettingsScreen(
                 value = host,
                 onValueChange = { host = it; error = null },
                 label = { Text("Console IP address") },
-                placeholder = { Text("192.168.1.1") },
+                placeholder = { Text(AppSettings.DEFAULT_HOST) },
                 singleLine = true,
                 colors = fieldColors,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
@@ -171,12 +177,12 @@ fun SettingsScreen(
                     text = "Save & connect",
                     primary = true,
                     onClick = {
-                        if (host.isBlank() || key.isBlank()) {
+                        if (host.text.isBlank() || key.isBlank()) {
                             error = "Enter both the console IP address and the API key."
                         } else {
                             onSave(
                                 AppSettings(
-                                    host = host.trim(),
+                                    host = host.text.trim(),
                                     apiKey = key.trim(),
                                     liveGrid = liveGrid,
                                     snapshotSeconds = snapshotSeconds,

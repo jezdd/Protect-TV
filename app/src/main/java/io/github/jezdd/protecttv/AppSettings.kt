@@ -21,6 +21,8 @@ data class AppSettings(
     companion object {
         /** A FireStick can't reliably decode more live streams than this at once. */
         const val MAX_LIVE_GRID_CAMERAS = 4
+        /** Filled in on first-time setup: the usual address of a UniFi console. */
+        const val DEFAULT_HOST = "192.168.1.1"
         const val DEFAULT_SNAPSHOT_SECONDS = 30
         val SNAPSHOT_INTERVALS = listOf(1, 2, 5, 10, 30, 60)
     }
