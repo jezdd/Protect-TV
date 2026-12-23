@@ -103,5 +103,5 @@ For local release builds, put the same values in a `keystore.properties` file in
 ## Licence
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-The app includes the AndroidX Media3 RTSP module as source (also Apache 2.0), with one change so it can play
+The app includes the AndroidX Media3 RTSP module as source (also Apache 2.0), with two small changes so it can play
 UniFi Protect's Opus audio. See NOTICE for details.
